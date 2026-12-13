@@ -44,6 +44,7 @@ directive stays at `1.27`, so the toolchain version is up to you; run
 - The [`examples/ssr-oidc`](./examples/ssr-oidc) app is demonstration code; its
   dev mode (`DEV_MODE=true`, the default) intentionally enables a password-less
   dev login and relaxed cookie/HTTPS settings and must not be deployed as-is.
-- Dependency vulnerabilities are tracked via Dependabot and `govulncheck`;
+- Dependency vulnerabilities are tracked via Dependabot, `govulncheck`
+  and OSV-Scanner (`make vulncheck`, run before each release);
   reports for issues in third-party dependencies are still welcome if
   go-bananas's usage of them is what makes the issue exploitable.

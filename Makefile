@@ -48,6 +48,30 @@ lint:
 	@golangci-lint run --config .golangci.yaml
 .PHONY: lint
 
+# vulncheck scans for known vulnerabilities; run it before every release.
+#
+# OSV-Scanner checks every version in each tracked go.mod, reachable or not.
+# The files come from git rather than a recursive scan so that untracked
+# checkouts (such as .claude/worktrees) are skipped. Its reachability filter is
+# off because it does not build with -tags=google.
+#
+# govulncheck covers the Go standard library, which OSV-Scanner does not report
+# on here. It checks the local Go toolchain, so an outdated local Go fails. Keep
+# its version and flags in step with .github/workflows/ci.yml.
+OSV_SCANNER_VERSION = v2.7.1
+GOVULNCHECK_VERSION = v1.9.0
+
+vulncheck:
+	@echo "==> osv-scanner"
+	@go run github.com/google/osv-scanner/v2/cmd/osv-scanner@$(OSV_SCANNER_VERSION) \
+		scan source \
+		--no-call-analysis=go \
+		$$(git ls-files 'go.mod' '**/go.mod' | sed 's/^/--lockfile=/')
+	@echo "==> govulncheck"
+	@go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) -tags=google ./...
+	@cd examples/ssr-oidc && go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+.PHONY: vulncheck
+
 tabcheck:
 	@FINDINGS="$$(awk '/\t/ {printf "%s:%s:found tab character\n",FILENAME,FNR}' $(HTML_FILES))"; \
 		if [ -n "$${FINDINGS}" ]; then \

@@ -18,6 +18,7 @@ cd go-bananas
 # Framework
 make test          # go test (short mode, shuffled)
 make lint          # golangci-lint (pinned version, installed automatically)
+make vulncheck     # OSV-Scanner + govulncheck; run before every release
 
 # Example app
 cd examples/ssr-oidc
