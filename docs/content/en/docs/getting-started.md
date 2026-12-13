@@ -6,8 +6,8 @@ description: Install go-bananas and stand up a minimal SSR server.
 
 ## Install
 
-go-bananas requires Go 1.27 or newer. Build with Go 1.27.4 or later, which
-fixes [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859) in `net/http`.
+go-bananas requires Go 1.27 or newer. Build with Go 1.27.5 or later, which
+has security fixes in `net/http`, `mime/multipart` and `encoding/json`.
 
 ```sh
 go get github.com/mikehelmick/go-bananas@latest
