@@ -480,7 +480,8 @@ go test ./...
 go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 ```
 
-- Use **Go ≥ 1.27.4** (GO-2026-6859 in `net/http` is reachable on older 1.27.x).
+- Use **Go ≥ 1.27.5** (older 1.27.x has reachable standard library
+  vulnerabilities, including GO-2026-7037 in `net/http`).
   The module's `go` directive stays `1.27`, so bump CI and build images
   yourself.
 - With a replace directive, update the replaced checkout instead of `go get`.

@@ -3,7 +3,7 @@ module github.com/mikehelmick/go-bananas/examples/ssr-oidc
 go 1.27
 
 require (
-	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/gorilla/mux v1.8.1
 	github.com/gorilla/sessions v1.4.0
 	github.com/mikehelmick/go-bananas v0.0.0
@@ -25,9 +25,9 @@ require (
 	github.com/leodido/go-urn v1.5.0 // indirect
 	github.com/leonelquinteros/gotext v1.8.0 // indirect
 	github.com/unrolled/secure v1.18.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
 
 replace github.com/mikehelmick/go-bananas => ../..

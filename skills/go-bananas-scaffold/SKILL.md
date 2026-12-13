@@ -208,7 +208,7 @@ In `home.html`, surface the framework-provided template values:
   that), so give upload routes their own subrouter with
   `HandleCSRF(h, middleware.WithCSRFMaxBodyBytes(n))`. Behind a proxy that
   rewrites `Host`, pass `middleware.WithSSLHost("app.example.com")` to
-  `SecureHeaders` (see the `go-bananas-middleware` skill). Build with Go 1.27.4
+  `SecureHeaders` (see the `go-bananas-middleware` skill). Build with Go 1.27.5
   or later.
 - Keep cloud, OIDC, and other heavy deps out of the core binary by putting them
   in a **separate module** (as the `examples/ssr-oidc` app does).

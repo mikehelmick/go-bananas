@@ -28,8 +28,8 @@ and [`exposure-notifications-server`](https://github.com/google/exposure-notific
 
 ## Install
 
-go-bananas requires **Go 1.27** or newer; build with Go 1.27.4 or later for
-the [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859) `net/http` fix.
+go-bananas requires **Go 1.27** or newer; build with Go 1.27.5 or later for
+its `net/http`, `mime/multipart` and `encoding/json` security fixes.
 
 ```sh
 go get github.com/mikehelmick/go-bananas@latest
