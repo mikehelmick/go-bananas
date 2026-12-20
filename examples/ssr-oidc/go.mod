@@ -25,8 +25,8 @@ require (
 	github.com/leodido/go-urn v1.5.0 // indirect
 	github.com/leonelquinteros/gotext v1.8.0 // indirect
 	github.com/unrolled/secure v1.18.0 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
 
