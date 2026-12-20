@@ -56,8 +56,11 @@ func ContentSecurityPolicy(policy string) mux.MiddlewareFunc {
 							"install ProcessNonce before ContentSecurityPolicy")
 					// Drop the whole 'nonce-…' source rather than emit a guessable
 					// empty nonce, then tidy the whitespace the removal left behind.
-					value = strings.ReplaceAll(value, "'nonce-"+CSPNoncePlaceholder+"'", "")
-					value = strings.ReplaceAll(value, CSPNoncePlaceholder, "")
+					// Each removal leaves a space, not nothing, so the text on either
+					// side cannot join into a new source such as 'non{{nonce}}ce-'
+					// becoming 'nonce-'.
+					value = strings.ReplaceAll(value, "'nonce-"+CSPNoncePlaceholder+"'", " ")
+					value = strings.ReplaceAll(value, CSPNoncePlaceholder, " ")
 					value = strings.Join(strings.Fields(value), " ")
 					value = strings.ReplaceAll(value, " ;", ";")
 				} else {
