@@ -1,23 +1,23 @@
 # Keep dependencies and workflow actions current automatically.
 version: 2
 updates:
-  # Core framework module.
+  # Core framework module and the example application, in one entry. The
+  # example replaces the framework with ../.., so a framework bump also moves
+  # the example's requirements. Grouping by dependency name updates each
+  # dependency in both go.mod files in the same pull request, instead of
+  # leaving examples/ssr-oidc/go.mod untidy and failing CI.
   - package-ecosystem: 'gomod'
-    directory: '/'
+    directories:
+      - '/'
+      - '/examples/ssr-oidc'
     schedule:
       interval: 'weekly'
+    allow:
+      - dependency-type: 'all'
     groups:
       go-deps:
         patterns: ['*']
-
-  # Example application (separate module).
-  - package-ecosystem: 'gomod'
-    directory: '/examples/ssr-oidc'
-    schedule:
-      interval: 'weekly'
-    groups:
-      go-deps:
-        patterns: ['*']
+        group-by: 'dependency-name'
 
   # Documentation site (Hugo Modules, also a go.mod).
   - package-ecosystem: 'gomod'
