@@ -41,7 +41,7 @@ generate-check: generate diff-check
 # lint uses the same linter as CI and tries to report the same results running
 # locally. There is a chance that CI detects linter errors that are not found
 # locally, but it should be rare.
-GOLANGCI_LINT_VERSION = v2.15.0
+GOLANGCI_LINT_VERSION = v2.16.0
 
 lint:
 	@go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
@@ -58,8 +58,8 @@ lint:
 # govulncheck covers the Go standard library, which OSV-Scanner does not report
 # on here. It checks the local Go toolchain, so an outdated local Go fails. Keep
 # its version and flags in step with .github/workflows/ci.yml.
-OSV_SCANNER_VERSION = v2.7.1
-GOVULNCHECK_VERSION = v1.9.0
+OSV_SCANNER_VERSION = v2.8.1
+GOVULNCHECK_VERSION = v1.11.0
 
 vulncheck:
 	@echo "==> osv-scanner"
