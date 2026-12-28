@@ -25,6 +25,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"io"
 	"log/slog"
 	"math/big"
@@ -39,7 +40,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
+	"github.com/gorilla/sessions"
+	"github.com/mikehelmick/go-bananas/cookiestore"
 	"github.com/mikehelmick/go-bananas/logging"
+	"github.com/mikehelmick/go-bananas/middleware"
+	"github.com/mikehelmick/go-bananas/webctx"
 	"github.com/sethvargo/go-envconfig"
 )
 
@@ -690,6 +696,14 @@ type fakeIDP struct {
 
 const fakeClientID = "test-client"
 
+// formPostPage is what a provider answers with for response_mode=form_post: a
+// page that posts the code to the app from the provider's origin.
+var formPostPage = template.Must(template.New("form_post").Parse(
+	`<form method="post" action="{{.Action}}">` +
+		`<input type="hidden" name="code" value="{{.Code}}">` +
+		`<input type="hidden" name="state" value="{{.State}}"></form>` +
+		`<script>document.forms[0].submit()</script>`))
+
 // fakeIDPKey is the signing key shared by every fake IdP; generating a 2048-bit
 // RSA key per test is the slowest part of the setup.
 var fakeIDPKey = sync.OnceValue(func() *rsa.PrivateKey {
@@ -735,6 +749,13 @@ func (idp *fakeIDP) authorize(w http.ResponseWriter, r *http.Request) {
 	idp.nonces[code] = q.Get("nonce")
 	idp.mu.Unlock()
 
+	if q.Get("response_mode") == "form_post" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = formPostPage.Execute(w, map[string]string{
+			"Action": q.Get("redirect_uri"), "Code": code, "State": q.Get("state"),
+		})
+		return
+	}
 	back, err := url.Parse(q.Get("redirect_uri"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1238,4 +1259,228 @@ func TestStaticAssetsCarryNoSession(t *testing.T) {
 			t.Errorf("%s Cache-Control = %q, want private", tc.path, resp.Header.Get("Cache-Control"))
 		}
 	}
+}
+
+// postFrom posts form as a browser does from a page of origin. site is the
+// Sec-Fetch-Site value; an older browser does not send one.
+func postFrom(t *testing.T, client *http.Client, target, origin, site string, form url.Values) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatalf("NewRequest %s: %v", target, err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", origin)
+	if site != "" {
+		req.Header.Set("Sec-Fetch-Site", site)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", target, err)
+	}
+	body, _ := readClose(resp)
+	return resp, body
+}
+
+// TestCrossSitePostRefused checks that a valid token is not enough for a POST
+// that the browser reports as cross-origin.
+func TestCrossSitePostRefused(t *testing.T) {
+	const public = "https://app.example.com"
+	for _, tc := range []struct {
+		name     string
+		endpoint string
+		origin   string
+		site     string
+		want     int
+	}{
+		{name: "same_origin", origin: public, site: "same-origin", want: http.StatusSeeOther},
+		{name: "cross_site", origin: "https://evil.example", site: "cross-site", want: http.StatusUnauthorized},
+		{name: "same_site", origin: "https://evil.example.com", site: "same-site", want: http.StatusUnauthorized},
+		// The test server's Host is a loopback address, as behind a proxy that
+		// changes it. An older browser then passes only with SERVER_ENDPOINT.
+		{name: "proxy_old_browser", origin: public, want: http.StatusUnauthorized},
+		{name: "proxy_old_browser_endpoint", endpoint: public + "/", origin: public, want: http.StatusSeeOther},
+		{name: "evil_old_browser_endpoint", endpoint: public, origin: "https://evil.example", want: http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, client := newTestServer(t, [2]string{"SERVER_ENDPOINT", tc.endpoint})
+			client.CheckRedirect = noFollowClient(nil).CheckRedirect
+
+			resp, _ := postFrom(t, client, srv.URL+"/submit", tc.origin, tc.site, url.Values{
+				"csrf_token": {csrfToken(t, client, srv.URL)},
+				"name":       {"Ada"},
+				"email":      {"ada@example.com"},
+				"message":    {"hello bananas"},
+			})
+			if resp.StatusCode != tc.want {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tc.want)
+			}
+		})
+	}
+}
+
+// TestIsolationHeaders checks the opener and permissions policies on a page, an
+// asset and the 404 page, in both modes.
+func TestIsolationHeaders(t *testing.T) {
+	for _, devMode := range []string{"true", "false"} {
+		srv, client := newTestServer(t, [2]string{"DEV_MODE", devMode})
+		for _, path := range []string{"/", "/static/css/app.css", "/nope"} {
+			req, err := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Forwarded-Proto", "https")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("GET %s: %v", path, err)
+			}
+			_, _ = readClose(resp)
+			if got := resp.Header.Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
+				t.Errorf("DEV_MODE=%s %s: Cross-Origin-Opener-Policy = %q, want same-origin", devMode, path, got)
+			}
+			if got := resp.Header.Get("Permissions-Policy"); got != permissionsPolicy {
+				t.Errorf("DEV_MODE=%s %s: Permissions-Policy = %q, want %q", devMode, path, got, permissionsPolicy)
+			}
+		}
+	}
+}
+
+// newFormPostServer serves the layout the docs recommend for a provider that
+// posts its reply: the callback is on a subrouter without HandleCSRF, every
+// other route is behind it, and the session cookie is SameSite=None so that the
+// browser sends it with the provider's POST.
+func newFormPostServer(t *testing.T, idp *fakeIDP) *httptest.Server {
+	t.Helper()
+	a, _ := newOIDCTestApp(t, idp)
+
+	store := cookiestore.New(func() ([][]byte, error) {
+		return [][]byte{bytes.Repeat([]byte("k"), 64)}, nil
+	}, &sessions.Options{Path: "/", MaxAge: 3600, SameSite: http.SameSiteNoneMode})
+
+	r := mux.NewRouter()
+
+	callback := r.NewRoute().Subrouter()
+	callback.Use(middleware.RequireSession(store, nil, a.renderer))
+	callback.HandleFunc("/auth/callback", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		// The example's callback reads the query, so hand it the posted form.
+		r.URL.RawQuery = r.PostForm.Encode()
+		a.oidc.Callback(w, r)
+	}).Methods(http.MethodPost)
+
+	pages := r.NewRoute().Subrouter()
+	pages.Use(middleware.RequireSession(store, nil, a.renderer))
+	pages.Use(middleware.HandleCSRF(a.renderer,
+		middleware.WithCrossOriginProtection(http.NewCrossOriginProtection())))
+	pages.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, webctx.TemplateMapFromContext(r.Context())["csrfField"])
+	}).Methods(http.MethodGet)
+	pages.HandleFunc("/login", a.oidc.Login).Methods(http.MethodGet)
+	pages.HandleFunc("/submit", func(http.ResponseWriter, *http.Request) {}).Methods(http.MethodPost)
+	me := pages.NewRoute().Subrouter()
+	me.Use(middleware.RequireAuthenticated(SessionAuthenticator{}, a.renderer))
+	me.HandleFunc("/me", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, userFromSession(r).Subject)
+	}).Methods(http.MethodGet)
+
+	srv := httptest.NewTLSServer(r) // SameSite=None cookies are always Secure
+	t.Cleanup(srv.Close)
+	a.oidc.oauth2.RedirectURL = srv.URL + "/auth/callback"
+	a.oidc.oauth2.Endpoint.AuthURL += "?response_mode=form_post"
+	return srv
+}
+
+var formPostRe = regexp.MustCompile(`action="([^"]+)".*name="code" value="([^"]+)".*name="state" value="([^"]+)"`)
+
+// TestFormPostLogin runs response_mode=form_post end to end: the provider's page
+// posts the code cross-site, to a callback that only single-use state and nonce
+// protect.
+func TestFormPostLogin(t *testing.T) {
+	idp := newFakeIDP(t, nil)
+	srv := newFormPostServer(t, idp)
+
+	newClient := func() *http.Client {
+		c := noFollowClient(nil)
+		c.Transport = srv.Client().Transport
+		return c
+	}
+	// begin starts a login and returns the form that the provider's page posts.
+	begin := func(t *testing.T, client *http.Client) url.Values {
+		t.Helper()
+		resp, err := client.Get(srv.URL + "/login")
+		if err != nil {
+			t.Fatalf("GET /login: %v", err)
+		}
+		_, _ = readClose(resp)
+		cookies := resp.Cookies()
+		if len(cookies) != 1 || cookies[0].SameSite != http.SameSiteNoneMode || !cookies[0].Secure || !cookies[0].HttpOnly {
+			t.Fatalf("login cookies = %v, want one with SameSite=None, Secure and HttpOnly", cookies)
+		}
+		_, page := get(t, client, resp.Header.Get("Location"))
+		m := formPostRe.FindStringSubmatch(page)
+		if m == nil || m[1] != srv.URL+"/auth/callback" {
+			t.Fatalf("no form for the callback in the provider's page:\n%s", page)
+		}
+		return url.Values{"code": {m[2]}, "state": {m[3]}}
+	}
+	callback := func(t *testing.T, client *http.Client, form url.Values, want int) {
+		t.Helper()
+		resp, _ := postFrom(t, client, srv.URL+"/auth/callback", idp.srv.URL, "cross-site", form)
+		if resp.StatusCode != want {
+			t.Fatalf("callback = %d, want %d", resp.StatusCode, want)
+		}
+	}
+	signedIn := func(t *testing.T, client *http.Client, want bool) {
+		t.Helper()
+		if code, _ := get(t, client, srv.URL+"/me"); (code == http.StatusOK) != want {
+			t.Errorf("GET /me = %d, want signed in = %v", code, want)
+		}
+	}
+
+	t.Run("signs_in_once", func(t *testing.T) {
+		client := newClient()
+		form := begin(t, client)
+		callback(t, client, form, http.StatusSeeOther)
+		signedIn(t, client, true)
+		callback(t, client, form, http.StatusBadRequest) // the state is spent
+	})
+
+	t.Run("wrong_state_ends_the_flow", func(t *testing.T) {
+		client := newClient()
+		form := begin(t, client)
+		callback(t, client, url.Values{"code": form["code"], "state": {"wrong"}}, http.StatusBadRequest)
+		callback(t, client, form, http.StatusBadRequest)
+		signedIn(t, client, false)
+	})
+
+	t.Run("code_of_another_login", func(t *testing.T) {
+		attacker, victim := newClient(), newClient()
+		stolen, form := begin(t, attacker), begin(t, victim)
+		// The victim's state with the attacker's code: only the nonce differs.
+		callback(t, victim, url.Values{"code": stolen["code"], "state": form["state"]}, http.StatusBadRequest)
+		callback(t, victim, form, http.StatusBadRequest)
+		signedIn(t, victim, false)
+	})
+
+	t.Run("no_session_cookie", func(t *testing.T) {
+		// What a browser sends if the cookie is SameSite=Lax.
+		form := begin(t, newClient())
+		callback(t, newClient(), form, http.StatusBadRequest)
+	})
+
+	t.Run("other_routes_refuse_the_provider", func(t *testing.T) {
+		client := newClient()
+		callback(t, client, begin(t, client), http.StatusSeeOther)
+		form := url.Values{"csrf_token": {csrfToken(t, client, srv.URL)}}
+		if resp, _ := postFrom(t, client, srv.URL+"/submit", srv.URL, "same-origin", form); resp.StatusCode != http.StatusOK {
+			t.Errorf("same-origin POST = %d, want 200", resp.StatusCode)
+		}
+		if resp, _ := postFrom(t, client, srv.URL+"/submit", idp.srv.URL, "cross-site", form); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("POST from the provider with a valid token = %d, want 401", resp.StatusCode)
+		}
+	})
 }

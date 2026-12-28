@@ -19,6 +19,8 @@ web and infrastructure layers compose:
 - **authorization layered on top of authentication**: an `/admin` route that
   answers 401 when anonymous and 403 (`response.Forbidden`) when signed in
   without the role;
+- **cross-origin defenses**: `HandleCSRF` with `WithCrossOriginProtection`, and
+  `SecureHeaders` with an opener policy and a permissions policy;
 - **secure-cookie sessions** whose keys are sourced from a `secrets` manager,
   showing the infra and web layers composing.
 
@@ -46,7 +48,7 @@ Configuration is via environment variables (all optional):
 | `OIDC_ISSUER` | _(unset)_ | OIDC discovery URL; when set, enables `/login` |
 | `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` / `OIDC_REDIRECT_URL` | | OIDC client config |
 | `ADMIN_EMAILS` | _(unset)_ | Comma-separated allow-list for `/admin`; unset means nobody is an admin, so `/admin` answers 403. A match counts only when the provider sets `email_verified: true` |
-| `SERVER_ENDPOINT` | _(unset)_ | Canonical base URL, such as `https://app.example.com`, exposed to templates as `serverEndpoint`. Set it in production. Outside dev mode, its host also pins the HTTPS redirect |
+| `SERVER_ENDPOINT` | _(unset)_ | Canonical base URL, such as `https://app.example.com`, exposed to templates as `serverEndpoint`. Set it in production. Outside dev mode, its host also pins the HTTPS redirect. The cross-origin check trusts it, for browsers without `Sec-Fetch-Site` behind a proxy that changes `Host` |
 | `ALLOWED_HOSTS` | _(unset)_ | Comma-separated bare hosts (`app.example.com`, optionally with a port) that `serverEndpoint` may be derived from when `SERVER_ENDPOINT` is unset. With neither set, `serverEndpoint` is empty outside dev mode, because the `Host` header is client-chosen. Outside dev mode, `SecureHeaders` also rejects any other `Host` with 400 |
 
 On first run a random 64-byte cookie key is generated and written under
@@ -126,7 +128,9 @@ the allow-list. A small in-process fake identity provider (discovery, authorize,
 token and JWKS endpoints) drives the real OIDC flow, covering the POST-only
 logout (and its rendered 405), flow-state cleanup after a wrong state, a
 provider error, a failed exchange and a nonce mismatch, callback replay, CSRF
-token rotation at sign-in, and the `email_verified` requirement for admin. [`fuzz_test.go`](./fuzz_test.go) fuzzes the callback's
+token rotation at sign-in, and the `email_verified` requirement for admin.
+`TestFormPostLogin` runs a `response_mode=form_post` sign-in with the callback on
+its own subrouter. [`fuzz_test.go`](./fuzz_test.go) fuzzes the callback's
 `state` and `code`.
 
 ```sh
