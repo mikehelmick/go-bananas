@@ -23,32 +23,34 @@ r.Use(middleware.ProcessNonce())                           // per-request CSP no
 r.Use(middleware.ContentSecurityPolicy(
 	"default-src 'self'; script-src 'self' 'nonce-{{nonce}}'; object-src 'none'"))
 r.Use(middleware.GzipResponse())
-r.Use(middleware.RequireSession(store, nil, h))            // load/save session
-r.Use(middleware.CheckSessionIdleNoAuth(30*time.Minute, onIdle))
-r.Use(middleware.CheckSessionMaxAge(12*time.Hour, onExpired)) // AFTER RequireSession, BEFORE HandleCSRF
-r.Use(middleware.HandleCSRF(h))                            // AFTER RequireSession
-r.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
+
+// REQUIRED: the static assets the SRI tags point at. Outside the session, so a
+// CDN can cache them.
+static := middleware.ConfigureStaticAssets(devMode)
+r.PathPrefix("/static/").Handler(static(http.FileServerFS(assets))).Methods(http.MethodGet, http.MethodHead)
+
+app := r.NewRoute().Subrouter()                            // everything below has a session
+app.Use(middleware.RequireSession(store, nil, h))            // load/save session
+app.Use(middleware.CheckSessionIdleNoAuth(30*time.Minute, onIdle))
+app.Use(middleware.CheckSessionMaxAge(12*time.Hour, onExpired)) // AFTER RequireSession, BEFORE HandleCSRF
+app.Use(middleware.HandleCSRF(h))                            // AFTER RequireSession
+app.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
 	ServerName:     "app",
 	ServerEndpoint: "https://app.example.com",             // or AllowedHosts; "" otherwise outside dev
 	DevMode:        devMode,
 }))
-r.Use(middleware.InjectCurrentPath())
-r.Use(middleware.ProcessLocale(locales))                   // i18n.Load(...) — see go-bananas-scaffold
+app.Use(middleware.InjectCurrentPath())
+app.Use(middleware.ProcessLocale(locales))                   // i18n.Load(...) — see go-bananas-scaffold
 
-r.HandleFunc("/", home).Methods(http.MethodGet)            // EVERY route sets .Methods
+app.HandleFunc("/", home).Methods(http.MethodGet)            // EVERY route sets .Methods
 
 handler := middleware.MutateMethod()(r)                    // optional; WRAPS the router, not r.Use
 // srv.ServeHTTPHandler(ctx, handler)
 ```
 
-And the static assets the renderer's SRI tags point at:
-
-```go
-static := middleware.ConfigureStaticAssets(devMode)
-r.PathPrefix("/static/").Handler(static(http.FileServerFS(assets))).Methods(http.MethodGet, http.MethodHead)
-```
-
 Hard ordering rules:
+- **Static assets outside `RequireSession`** — it sets a cookie on every response
+  and marks each one `Cache-Control: private`, so a CDN won't cache assets behind it.
 - **`Recovery` first** so it wraps everything downstream.
 - **`PopulateLogger` after the ID middleware** so logs are tagged with request/trace id;
   **`LogRequests` after `PopulateLogger`** so access logs carry them too.

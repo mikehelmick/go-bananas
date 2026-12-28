@@ -42,6 +42,10 @@ const staticCacheMaxAge = 7 * 24 * time.Hour
 //	static := middleware.ConfigureStaticAssets(devMode)
 //	r.PathPrefix("/static/").Handler(static(http.FileServerFS(assets)))
 //
+// Register it on a router without [RequireSession]. Behind that middleware each
+// file carries a session cookie, so it is marked private and only browsers
+// cache it.
+//
 // For defense in depth, consider serving an [io/fs.Sub] of just the static
 // subtree so a routing mistake can never expose templates or other embedded
 // files.

@@ -554,6 +554,22 @@ func TestAdminAllowListIsCaseInsensitive(t *testing.T) {
 	}
 }
 
+// TestIsAdminComparesASCIICaseOnly checks that an address with a letter that
+// only Unicode case mapping turns into ASCII is not the administrator's.
+func TestIsAdminComparesASCIICaseOnly(t *testing.T) {
+	a := &app{admins: map[string]struct{}{foldEmail("Kim@example.com"): {}}}
+	for email, want := range map[string]bool{
+		"kim@example.com":      true,
+		"KIM@EXAMPLE.COM":      true,
+		"\u212aim@example.com": false, // Kelvin sign
+		"k\u0130m@example.com": false, // dotted capital I
+	} {
+		if got := a.isAdmin(&User{Email: email, EmailVerified: true}); got != want {
+			t.Errorf("isAdmin(%q) = %v, want %v", email, got, want)
+		}
+	}
+}
+
 func readClose(resp *http.Response) (string, error) {
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
@@ -1170,5 +1186,36 @@ func TestAdminRequiresVerifiedEmail(t *testing.T) {
 				t.Errorf("GET /admin = %d, want %d", code, tc.want)
 			}
 		})
+	}
+}
+
+// TestStaticAssetsCarryNoSession checks that assets are served outside the
+// session, so a CDN can cache them, and that pages are never shared-cacheable.
+func TestStaticAssetsCarryNoSession(t *testing.T) {
+	srv, client := newTestServer(t)
+
+	for _, tc := range []struct {
+		path   string
+		cookie bool
+	}{
+		{"/static/css/app.css", false},
+		{"/healthz", false},
+		{"/readyz", false},
+		{"/", true},
+	} {
+		resp, err := client.Get(srv.URL + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		_, _ = readClose(resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", tc.path, resp.StatusCode)
+		}
+		if got := len(resp.Cookies()) > 0; got != tc.cookie {
+			t.Errorf("%s sets a cookie = %v, want %v", tc.path, got, tc.cookie)
+		}
+		if tc.cookie && resp.Header.Get("Cache-Control") != "private" {
+			t.Errorf("%s Cache-Control = %q, want private", tc.path, resp.Header.Get("Cache-Control"))
+		}
 	}
 }
