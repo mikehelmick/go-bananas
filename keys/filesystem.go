@@ -85,6 +85,20 @@ func (k *Filesystem) resolve(parts ...string) (string, error) {
 	return util.SafeJoin(k.root, filepath.Join(parts...))
 }
 
+// keyID returns the ID of the key at pth, a path that resolve returned or one
+// under it. Such a path starts with the cleaned root, which can differ from the
+// root as it was configured, such as "./keys".
+func (k *Filesystem) keyID(pth string) string {
+	root := filepath.Clean(k.root)
+	if root == "." {
+		return pth
+	}
+	if id, ok := strings.CutPrefix(pth, k.root); ok {
+		return id
+	}
+	return strings.TrimPrefix(pth, root)
+}
+
 // NewSigner returns a signer for the private key stored at keyID, which must use
 // the algorithm its signing key was created with. ML-DSA signers sign the whole
 // message, so they reject hash options and context strings; see [Sign].
@@ -307,7 +321,7 @@ func (k *Filesystem) SigningKeyVersions(_ context.Context, parent string) ([]Sig
 		}
 
 		versions = append(versions, &filesystemSigningKey{
-			name:    strings.TrimPrefix(curr, k.root),
+			name:    k.keyID(curr),
 			version: version,
 			created: info.ModTime(),
 			signer:  signer,
@@ -385,7 +399,7 @@ func (k *Filesystem) createKey(parent, name, keyType string, alg Algorithm) (str
 				return "", fmt.Errorf("found key, but its algorithm is %s, not %s", existing, alg)
 			}
 		}
-		return strings.TrimPrefix(pth, k.root), nil
+		return k.keyID(pth), nil
 	}
 
 	// The metadata file does not exist, so create it.
@@ -401,7 +415,7 @@ func (k *Filesystem) createKey(parent, name, keyType string, alg Algorithm) (str
 	if err := os.WriteFile(metadataPath, b, 0o600); err != nil {
 		return "", fmt.Errorf("failed to create metadata file: %w", err)
 	}
-	return strings.TrimPrefix(pth, k.root), nil
+	return k.keyID(pth), nil
 }
 
 // CreateKeyVersion creates a new version of the parent key, generating a signing
@@ -429,7 +443,7 @@ func (k *Filesystem) CreateKeyVersion(_ context.Context, parent string) (string,
 		if err := os.WriteFile(pth, b, 0o600); err != nil {
 			return "", fmt.Errorf("failed to write signing key to disk: %w", err)
 		}
-		return strings.TrimPrefix(pth, k.root), nil
+		return k.keyID(pth), nil
 	case "encryption":
 		ek := make([]byte, 32)
 		if _, err := io.ReadFull(rand.Reader, ek); err != nil {
@@ -439,7 +453,7 @@ func (k *Filesystem) CreateKeyVersion(_ context.Context, parent string) (string,
 		if err := os.WriteFile(pth, ek, 0o600); err != nil {
 			return "", fmt.Errorf("failed to write encryption key to disk: %w", err)
 		}
-		return strings.TrimPrefix(pth, k.root), nil
+		return k.keyID(pth), nil
 	default:
 		return "", fmt.Errorf("unknown key type %q", t)
 	}

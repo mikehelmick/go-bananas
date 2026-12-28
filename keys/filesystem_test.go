@@ -431,3 +431,48 @@ func TestFilesystemListsOnlyOwnVersions(t *testing.T) {
 		}
 	}
 }
+
+// Not parallel: relative roots need a working directory.
+func TestFilesystemRootSpelling(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ root, parent, wantID string }{
+		{"", "realm", "realm/signer"},
+		{".", "realm", "realm/signer"},
+		{".", ".realm", ".realm/signer"},
+		{"keys", "realm", "/realm/signer"},
+		{"keys/", "realm", "realm/signer"},
+		{"./keys", "realm", "/realm/signer"},
+		{"./keys/", "realm", "/realm/signer"},
+		{"x/../keys", "realm", "/realm/signer"},
+	} {
+		t.Run(tc.root+"_"+tc.parent, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			km, err := NewFilesystem(ctx, &Config{FilesystemRoot: tc.root})
+			if err != nil {
+				t.Fatalf("NewFilesystem: %v", err)
+			}
+			fsm := km.(*Filesystem)
+			id, err := fsm.CreateSigningKey(ctx, tc.parent, "signer")
+			if err != nil {
+				t.Fatalf("CreateSigningKey: %v", err)
+			}
+			if id != tc.wantID {
+				t.Errorf("CreateSigningKey = %q, want %q", id, tc.wantID)
+			}
+			version, err := fsm.CreateKeyVersion(ctx, id)
+			if err != nil {
+				t.Fatalf("CreateKeyVersion(%q): %v", id, err)
+			}
+			versions, err := fsm.SigningKeyVersions(ctx, id)
+			if err != nil {
+				t.Fatalf("SigningKeyVersions(%q): %v", id, err)
+			}
+			if len(versions) != 1 || versions[0].KeyID() != version {
+				t.Fatalf("SigningKeyVersions returned %d versions, want only %q", len(versions), version)
+			}
+			if _, err := fsm.NewSigner(ctx, version); err != nil {
+				t.Errorf("NewSigner(%q): %v", version, err)
+			}
+		})
+	}
+}
