@@ -20,6 +20,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
@@ -143,6 +144,52 @@ func FuzzParseECDSAPublicKey(f *testing.F) {
 		}
 		if _, err := pub.ECDH(); err != nil {
 			t.Fatalf("ParseECDSAPublicKey returned an invalid point: %v", err)
+		}
+	})
+}
+
+func FuzzParseSigningKey(f *testing.F) {
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		f.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(ec)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(der)
+	for _, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		k, err := mldsa.GenerateKey(params)
+		if err != nil {
+			f.Fatal(err)
+		}
+		der, err := x509.MarshalPKCS8PrivateKey(k)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(der)
+	}
+	f.Add([]byte(nil))
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		// A file opens under at most one algorithm, and signs with that one.
+		var opened Algorithm
+		for _, alg := range allAlgorithms {
+			signer, err := parseSigningKey(b, alg)
+			if err != nil {
+				continue
+			}
+			if opened != "" {
+				t.Fatalf("key opened as both %s and %s", opened, alg)
+			}
+			opened = alg
+			sig, err := Sign(signer, b)
+			if err != nil {
+				t.Fatalf("Sign with a %s key: %v", alg, err)
+			}
+			if err := Verify(signer.Public(), alg, b, sig); err != nil {
+				t.Fatalf("Verify with a %s key: %v", alg, err)
+			}
 		}
 	})
 }

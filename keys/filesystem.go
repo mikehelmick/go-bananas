@@ -22,9 +22,11 @@ import (
 	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -36,6 +38,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mikehelmick/go-bananas/internal/mldsamu"
 	"github.com/mikehelmick/go-bananas/internal/util"
 )
 
@@ -44,15 +47,16 @@ func init() {
 }
 
 var (
-	_ EncryptionKeyManager = (*Filesystem)(nil)
-	_ KeyManager           = (*Filesystem)(nil)
-	_ SigningKeyManager    = (*Filesystem)(nil)
+	_ EncryptionKeyManager       = (*Filesystem)(nil)
+	_ KeyManager                 = (*Filesystem)(nil)
+	_ SigningKeyAlgorithmCreator = (*Filesystem)(nil)
+	_ SigningKeyManager          = (*Filesystem)(nil)
 )
 
 // Filesystem is a filesystem-backed key manager intended for local development
-// and testing. Signing keys are stored as ECDSA P-256 private keys and
-// encryption keys as 32-byte AES-GCM data-encryption keys, under the configured
-// root.
+// and testing. Signing keys are stored as ECDSA P-256 (SEC 1 DER) or ML-DSA
+// (PKCS #8 DER) private keys, and encryption keys as 32-byte AES-GCM
+// data-encryption keys, under the configured root.
 type Filesystem struct {
 	root string
 	mu   sync.RWMutex
@@ -81,7 +85,9 @@ func (k *Filesystem) resolve(parts ...string) (string, error) {
 	return util.SafeJoin(k.root, filepath.Join(parts...))
 }
 
-// NewSigner returns a signer for the ECDSA private key stored at keyID.
+// NewSigner returns a signer for the private key stored at keyID, which must use
+// the algorithm its signing key was created with. ML-DSA signers sign the whole
+// message, so they reject hash options and context strings; see [Sign].
 func (k *Filesystem) NewSigner(_ context.Context, keyID string) (crypto.Signer, error) {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
@@ -95,12 +101,24 @@ func (k *Filesystem) NewSigner(_ context.Context, keyID string) (crypto.Signer, 
 		return nil, fmt.Errorf("failed to read signing key: %w", err)
 	}
 
-	pk, err := x509.ParseECPrivateKey(b)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse signing key: %w", err)
+	metadata, err := readKeyInfo(filepath.Join(filepath.Dir(pth), "metadata"))
+	if errors.Is(err, fs.ErrNotExist) {
+		// A key file placed by hand has no metadata to match. As in v1.1, it can
+		// be any ECDSA key.
+		pk, err := x509.ParseECPrivateKey(b)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse signing key: %w", err)
+		}
+		return pk, nil
 	}
-
-	return pk, nil
+	if err != nil {
+		return nil, err
+	}
+	alg, err := metadata.signingAlgorithm()
+	if err != nil {
+		return nil, err
+	}
+	return parseSigningKey(b, alg)
 }
 
 // Encrypt encrypts plaintext (with optional AAD) using the most recent version
@@ -239,6 +257,10 @@ func (k *Filesystem) SigningKeyVersions(_ context.Context, parent string) ([]Sig
 	if metadata.KeyType != "signing" {
 		return nil, fmt.Errorf("failed to list signing keys: key is not a signing key type")
 	}
+	alg, err := metadata.signingAlgorithm()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list signing keys: %w", err)
+	}
 
 	rootDir := k.root
 	if rootDir == "" {
@@ -275,16 +297,16 @@ func (k *Filesystem) SigningKeyVersions(_ context.Context, parent string) ([]Sig
 			return err
 		}
 
-		pk, err := x509.ParseECPrivateKey(b)
+		signer, err := parseSigningKey(b, alg)
 		if err != nil {
-			return fmt.Errorf("failed to parse signing key: %w", err)
+			return err
 		}
 
 		versions = append(versions, &filesystemSigningKey{
 			name:    strings.TrimPrefix(curr, k.root),
 			version: version,
 			created: info.ModTime(),
-			pk:      pk,
+			signer:  signer,
 		})
 
 		return nil
@@ -300,20 +322,32 @@ func (k *Filesystem) SigningKeyVersions(_ context.Context, parent string) ([]Sig
 	return versions, nil
 }
 
-// CreateSigningKey creates a signing key (a directory plus metadata). If it
-// already exists, its id is returned.
+// CreateSigningKey creates an ECDSA P-256 signing key (a directory plus
+// metadata). If it already exists, with any algorithm, its id is returned.
 func (k *Filesystem) CreateSigningKey(_ context.Context, parent, name string) (string, error) {
-	return k.createKey(parent, name, "signing")
+	return k.createKey(parent, name, "signing", "")
+}
+
+// CreateSigningKeyWithAlgorithm creates a signing key whose versions all use
+// alg. If it already exists with that algorithm, its id is returned; with another
+// algorithm, it is an error.
+func (k *Filesystem) CreateSigningKeyWithAlgorithm(_ context.Context, parent, name string, alg Algorithm) (string, error) {
+	if err := checkAlgorithm(alg); err != nil {
+		return "", err
+	}
+	return k.createKey(parent, name, "signing", alg)
 }
 
 // CreateEncryptionKey creates an encryption key (a directory plus metadata). If
 // it already exists, its id is returned.
 func (k *Filesystem) CreateEncryptionKey(_ context.Context, parent, name string) (string, error) {
-	return k.createKey(parent, name, "encryption")
+	return k.createKey(parent, name, "encryption", "")
 }
 
-// createKey creates the key directory and metadata for the given key type.
-func (k *Filesystem) createKey(parent, name, keyType string) (string, error) {
+// createKey creates the key directory and metadata for the given key type. For
+// signing keys, an empty alg means ECDSA P-256 for a new key and accepts any
+// algorithm on an existing one.
+func (k *Filesystem) createKey(parent, name, keyType string, alg Algorithm) (string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
@@ -338,11 +372,25 @@ func (k *Filesystem) createKey(parent, name, keyType string) (string, error) {
 		if metadata.KeyType != keyType {
 			return "", fmt.Errorf("found key, but is not %s type", keyType)
 		}
+		if keyType == "signing" {
+			existing, err := metadata.signingAlgorithm()
+			if err != nil {
+				return "", err
+			}
+			if alg != "" && alg != existing {
+				return "", fmt.Errorf("found key, but its algorithm is %s, not %s", existing, alg)
+			}
+		}
 		return strings.TrimPrefix(pth, k.root), nil
 	}
 
 	// The metadata file does not exist, so create it.
-	b, err = json.Marshal(&filesystemKeyInfo{KeyType: keyType})
+	info := &filesystemKeyInfo{KeyType: keyType}
+	if alg != ECDSAP256 {
+		// The default is left out, so the file is the same as v1.1 wrote.
+		info.Algorithm = alg
+	}
+	b, err = json.Marshal(info)
 	if err != nil {
 		return "", fmt.Errorf("failed to generate metadata file: %w", err)
 	}
@@ -365,13 +413,13 @@ func (k *Filesystem) CreateKeyVersion(_ context.Context, parent string) (string,
 
 	switch t := metadata.KeyType; t {
 	case "signing":
-		pk, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		alg, err := metadata.signingAlgorithm()
 		if err != nil {
-			return "", fmt.Errorf("failed to generate signing key: %w", err)
+			return "", fmt.Errorf("failed to create key version: %w", err)
 		}
-		b, err := x509.MarshalECPrivateKey(pk)
+		b, err := generateSigningKey(alg)
 		if err != nil {
-			return "", fmt.Errorf("failed to marshal signing key: %w", err)
+			return "", err
 		}
 		pth := filepath.Join(k.root, parent, strconv.FormatInt(time.Now().UnixNano(), 10))
 		if err := os.WriteFile(pth, b, 0o600); err != nil {
@@ -423,18 +471,109 @@ type filesystemSigningKey struct {
 	name    string
 	version uint64
 	created time.Time
-	pk      *ecdsa.PrivateKey
+	signer  crypto.Signer
 }
 
 func (k *filesystemSigningKey) KeyID() string          { return k.name }
 func (k *filesystemSigningKey) CreatedAt() time.Time   { return k.created }
 func (k *filesystemSigningKey) DestroyedAt() time.Time { return time.Time{} }
 func (k *filesystemSigningKey) Signer(_ context.Context) (crypto.Signer, error) {
-	return k.pk, nil
+	return k.signer, nil
+}
+
+// generateSigningKey returns a new private key for alg in its file format: SEC 1
+// DER for ECDSA P-256, PKCS #8 DER for ML-DSA.
+func generateSigningKey(alg Algorithm) ([]byte, error) {
+	if params, ok := mldsaParameters(alg); ok {
+		pk, err := mldsa.GenerateKey(params)
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate signing key: %w", err)
+		}
+		b, err := x509.MarshalPKCS8PrivateKey(pk)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal signing key: %w", err)
+		}
+		return b, nil
+	}
+	if alg != ECDSAP256 {
+		return nil, fmt.Errorf("%w: %q", ErrUnsupportedAlgorithm, alg)
+	}
+
+	pk, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate signing key: %w", err)
+	}
+	b, err := x509.MarshalECPrivateKey(pk)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal signing key: %w", err)
+	}
+	return b, nil
+}
+
+// parseSigningKey parses a file written by generateSigningKey for alg. The
+// algorithm decides the format; a file holding any other key is an error.
+func parseSigningKey(b []byte, alg Algorithm) (crypto.Signer, error) {
+	var signer crypto.Signer
+	if _, ok := mldsaParameters(alg); ok {
+		key, err := x509.ParsePKCS8PrivateKey(b)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse %s signing key: %w", alg, err)
+		}
+		pk, ok := key.(*mldsa.PrivateKey)
+		if !ok {
+			return nil, fmt.Errorf("signing key is %T, not %s", key, alg)
+		}
+		signer = &filesystemMLDSASigner{key: pk}
+	} else {
+		pk, err := x509.ParseECPrivateKey(b)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse signing key: %w", err)
+		}
+		signer = pk
+	}
+
+	got, err := publicKeyAlgorithm(signer.Public())
+	if err != nil {
+		return nil, fmt.Errorf("signing key is not %s: %w", alg, err)
+	}
+	if got != alg {
+		return nil, fmt.Errorf("signing key is %s, not %s", got, alg)
+	}
+	return signer, nil
+}
+
+// filesystemMLDSASigner narrows [mldsa.PrivateKey] to the options every ML-DSA
+// signer in this module accepts.
+type filesystemMLDSASigner struct {
+	key *mldsa.PrivateKey
+}
+
+func (s *filesystemMLDSASigner) Public() crypto.PublicKey { return s.key.Public() }
+
+func (s *filesystemMLDSASigner) Sign(random io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if err := mldsamu.CheckOpts(opts); err != nil {
+		return nil, err
+	}
+	return s.key.Sign(random, msg, nil)
 }
 
 type filesystemKeyInfo struct {
 	KeyType string `json:"t"`
+
+	// Algorithm is the signing algorithm. Missing means ECDSA P-256, which is all
+	// v1.1 and earlier wrote.
+	Algorithm Algorithm `json:"a,omitempty"`
+}
+
+// signingAlgorithm returns the algorithm every version of a signing key uses.
+func (i *filesystemKeyInfo) signingAlgorithm() (Algorithm, error) {
+	if i.Algorithm == "" {
+		return ECDSAP256, nil
+	}
+	if err := checkAlgorithm(i.Algorithm); err != nil {
+		return "", err
+	}
+	return i.Algorithm, nil
 }
 
 func (k *Filesystem) metadataForKey(parent string) (*filesystemKeyInfo, error) {
@@ -442,6 +581,10 @@ func (k *Filesystem) metadataForKey(parent string) (*filesystemKeyInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readKeyInfo(metadataPath)
+}
+
+func readKeyInfo(metadataPath string) (*filesystemKeyInfo, error) {
 	b, err := os.ReadFile(metadataPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open metadata (does the key exist?): %w", err)
