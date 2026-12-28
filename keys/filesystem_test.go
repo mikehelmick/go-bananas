@@ -425,8 +425,8 @@ func TestFilesystemListsOnlyOwnVersions(t *testing.T) {
 				continue
 			}
 			if len(versions) != 1 || versions[0].KeyID() != want {
-				t.Errorf("%s child: SigningKeyVersions(%s) returned %d versions, first %s; want only %s",
-					childAlg, id, len(versions), versions[0].KeyID(), want)
+				t.Errorf("%s child: SigningKeyVersions(%s) returned %d versions, want only %s",
+					childAlg, id, len(versions), want)
 			}
 		}
 	}
