@@ -42,7 +42,8 @@ go version
   examples) means the version comes from that local checkout, not a tag. Ask the
   user which release it corresponds to; if unknown, assume v1.0.x and scan.
 - Already `v1.2.0` or later: nothing to bump. Run the **Check** entries (C1, C2)
-  in Step 3, and the opt-in entries if the user wants post-quantum keys.
+  in Step 3, and offer the opt-in entries: B1 and B2 for browser defenses, P1–P5
+  for post-quantum keys.
 - On any version from v1.1.0, you can still run the Step 2 scan to find v1.0-era
   patterns (for example `Secure: !devMode`) that now silently do nothing.
 
@@ -492,18 +493,20 @@ v1.1.0 also hardened the example app. Apps that copied it should check:
 
 ## Step 3: v1.1.x → v1.2.0
 
-v1.2.0 moves the Azure providers to the current Azure SDK and adds **opt-in**
-post-quantum keys: AES-256-GCM on Azure Key Vault, and ML-DSA signing on
-`FILESYSTEM`, GCP and AWS. Upgrading never changes the algorithm of a key,
+v1.2.0 moves the Azure providers to the current Azure SDK and adds two **opt-in**
+features: browser defenses in the middleware, and post-quantum keys (AES-256-GCM on
+Azure Key Vault, and ML-DSA signing on `FILESYSTEM`, GCP and AWS). Upgrading never changes the algorithm of a key,
 ciphertext or signature you already have, and a downgrade to v1.1 stays possible
 until you opt in.
 
-The entries come in three groups. Finish the first two before you offer the third:
+The entries come in four groups. Finish the first two before you offer the others:
 
 - **Required (R1–R5):** what the upgrade itself can break. An app that uses
   neither Azure provider nor hand-made `FILESYSTEM` signing keys has nothing here.
 - **Check (C1, C2):** problems that exist on v1.1 too. v1.2.0 doesn't fix them,
   but adds the tools to.
+- **Opt-in (B1, B2):** browser defenses. Recommend them to every app that serves
+  HTML pages.
 - **Opt-in (P1–P5):** the move to post-quantum keys. Only when the user wants it.
 
 First find which providers the app uses:
@@ -707,6 +710,55 @@ identity. Most setups that could now reach a different identity are errors inste
   `keys.Sign`
   supports P-256 and ML-DSA only. Calls such as `token.Sign(key)`, or `Sign` on
   RSA or Ed25519 keys the app made itself, aren't affected.
+
+### Opt-in: browser defenses
+
+An app that doesn't add these options sends the same responses as on v1.1. They
+don't compile on v1.1, so add them after the bump, and remove them before a
+downgrade.
+
+**B1. Refuse cross-origin requests in `HandleCSRF`.** This also stops a hostile
+subdomain that plants its own session cookie and token.
+
+- Grep: `grep -rn --include='*.go' 'HandleCSRF(' .` and
+  `grep -rniE --include='*.go' 'form_post|response_mode|saml|X-Forwarded-Host' .`
+- Fix, on **every** `HandleCSRF`:
+
+  ```go
+  p := http.NewCrossOriginProtection()
+  // Behind a proxy that changes Host, add the app's own public origin:
+  // if err := p.AddTrustedOrigin("https://www.example.com"); err != nil { return err }
+  r.Use(middleware.HandleCSRF(h, middleware.WithCrossOriginProtection(p)))
+  ```
+
+- Affects a form or script on another origin **or subdomain** that posts to the app
+  with a token: it now gets 401, and the log says `cross-origin request rejected`.
+  **[decision]** ask the user whether such pages exist. `AddTrustedOrigin` allows one,
+  but on every route.
+- **`form_post` and SAML callbacks** belong on a subrouter without `HandleCSRF`,
+  protected by single-use `state` and `nonce`, or by `InResponseTo` and the assertion
+  signature. Don't trust the provider's origin instead.
+- Don't copy `X-Forwarded-Host` into `r.Host`. A handler set with `SetDenyHandler` is
+  not used. A nil value leaves the check off, with a startup warning.
+- Docs: [Cross-origin check](https://mikehelmick.github.io/go-bananas/docs/sessions-and-csrf/#cross-origin-check).
+
+**B2. Send isolation headers.**
+
+- Grep: `grep -rnE --include='*.go' --include='*.js' --include='*.ts' --include='*.html' --include='*.tmpl' --exclude-dir=node_modules 'window\.open|\.opener|getUserMedia|geolocation|PaymentRequest|Cross-Origin-Opener-Policy|Permissions-Policy' .`
+- Fix, on every `SecureHeaders`:
+
+  ```go
+  middleware.SecureHeaders(devMode, middleware.ServerTypeHTML,
+      middleware.WithCrossOriginOpenerPolicy("same-origin"),
+      middleware.WithPermissionsPolicy("camera=(), geolocation=(), microphone=()"))
+  ```
+
+- **[decision]** which browser features to turn off: leave out each one the app uses.
+- Affects sign-in or payment in a **pop-up** that visits another origin:
+  `window.opener` is `null` there and `popup.closed` is `true` at once. Sign-in by
+  redirect isn't affected. Fix: signal with a `BroadcastChannel`, or see
+  [Isolation headers](https://mikehelmick.github.io/go-bananas/docs/middleware-chain/#isolation-headers).
+- If the app or its proxy already sets one of these headers, keep only one place.
 
 ### Opt-in: post-quantum keys
 
@@ -1018,7 +1070,8 @@ Tell the user, in short lists:
    `CheckSessionMaxAge` duration; the upload body limit; Azure AAD; the deploy
    strategy for split cookies; `email_verified` policy. For v1.2: the Azure
    credential when the current setup stops at startup (R2); Vault keys that don't
-   check AAD (C1); signing calls that cover only part of the message (C2).
+   check AAD (C1); signing calls that cover only part of the message (C2); other
+   origins that post to the app (B1); which browser features to turn off (B2).
 4. **Behavior changes with no code change:** for example, Vault now reads the
    latest version, `ServeHTTPHandler` timeouts, and dropped v1.0 split cookies.
    For v1.2: Azure error text, the extra 401 per vault and the RSA warning (R3,

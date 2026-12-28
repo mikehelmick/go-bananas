@@ -82,6 +82,13 @@ already provides the session, CSRF, secure-header, and idle-timeout plumbing.
    (assign a fresh `session.Values` map: fixation defense, new CSRF token,
    restarts `CheckSessionMaxAge`), store your `*User`, redirect.
 3. **`Authenticate`** reads that user back (as above).
+   With `response_mode=form_post` the callback is a cross-site **POST** without a CSRF
+   token: put only that route on a subrouter without `HandleCSRF`, read `state` and
+   `code` from `r.PostForm` after `http.MaxBytesReader`, and set
+   `SameSite: http.SameSiteNoneMode` on the session store. The single-use `state`
+   and `nonce` are then its only protection. Don't add the provider to
+   `AddTrustedOrigin`. SAML POST callbacks are the same, with `InResponseTo` and the
+   assertion signature.
 4. **`POST /logout`** — never GET. Route it with `.Methods(http.MethodPost)`
    behind `HandleCSRF`, and use a form:
    `<form method="post" action="/logout">{{ .csrfField }}<button>Sign out</button></form>`.

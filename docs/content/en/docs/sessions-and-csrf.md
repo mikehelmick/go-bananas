@@ -44,7 +44,8 @@ modified) and applies these defaults to the copy:
   because browsers drop `None` cookies that are not `Secure`.
 - **Cross-site POST callbacks need `None`.** `Lax` cookies are not sent on a
   cross-site POST, so OIDC `response_mode=form_post` and SAML POST bindings won't
-  see the session. Set `SameSite: http.SameSiteNoneMode` for those apps.
+  see the session. Set `SameSite: http.SameSiteNoneMode` for those apps, and give
+  the callback [its own subrouter](#callbacks-from-an-identity-provider).
 - **The defaults apply only at construction.** A handler that edits
   `session.Options`, or code that edits the store's `CookieStore.Options` later,
   is not checked and can still weaken the cookie.
@@ -249,6 +250,81 @@ app.HandleFunc("/", home).Methods(http.MethodGet)
 
 Middleware that must run after `HandleCSRF` (such as
 `PopulateTemplateVariables`) moves onto each subrouter too.
+
+### Cross-origin check
+
+`WithCrossOriginProtection` (v1.2.0) also refuses requests that the browser says
+came from another origin. It is off by default; we recommend it for every app:
+
+```go
+app.Use(middleware.HandleCSRF(h,
+	middleware.WithCrossOriginProtection(http.NewCrossOriginProtection())))
+```
+
+It uses Go's
+[`http.CrossOriginProtection`](https://pkg.go.dev/net/http#CrossOriginProtection),
+which reads the `Sec-Fetch-Site` header, or compares `Origin` with `Host` when an
+older browser doesn't send it.
+
+- **It adds to the token check.** A request with neither header passes this check,
+  so every request still needs its token. The check covers what a token can't: a
+  hostile subdomain that plants its own session cookie and the matching token.
+- **Both failures give the same 401 response.** The log tells them apart:
+  `cross-origin request rejected`, with the `Origin` and `Sec-Fetch-Site` values.
+- **It runs before the body is read**, so an oversized cross-origin form gets 401,
+  not 413.
+- **A handler set with `SetDenyHandler` is not used.**
+- **Bypass patterns see the overridden method** when you use `MutateMethod`.
+- `WithCrossOriginProtection(nil)` leaves the check off and logs a warning at
+  startup.
+
+**Behind a proxy that changes `Host`**, an older browser's `Origin` doesn't match,
+so its requests are refused. Add your own public origin:
+
+```go
+p := http.NewCrossOriginProtection()
+if err := p.AddTrustedOrigin("https://app.example.com"); err != nil {
+	return err
+}
+app.Use(middleware.HandleCSRF(h, middleware.WithCrossOriginProtection(p)))
+```
+
+Never copy `X-Forwarded-Host` into `r.Host` to fix this: a client can send any
+value in that header.
+
+### Callbacks from an identity provider
+
+With OIDC `response_mode=form_post` or the SAML POST binding, the provider's page
+posts to your app from its own origin and has no CSRF token. Put only that route on
+a subrouter **without** `HandleCSRF`:
+
+```go
+callback := r.NewRoute().Subrouter() // register before app
+callback.Use(middleware.RequireSession(store, nil, h))
+callback.HandleFunc("/auth/callback", handleCallback).Methods(http.MethodPost)
+
+app := r.NewRoute().Subrouter()
+app.Use(middleware.RequireSession(store, nil, h))
+app.Use(middleware.HandleCSRF(h,
+	middleware.WithCrossOriginProtection(http.NewCrossOriginProtection())))
+```
+
+`HandleCSRF` must not be on the root router, because subrouters also run its
+middleware. The callback must then protect itself:
+
+- **OIDC:** check a `state` and a `nonce` that are stored in the session and used
+  once. Delete them before you write the response, also when the login fails.
+- **SAML:** check the assertion's signature, and that `InResponseTo` names a request
+  that this session made, once.
+- Limit the body with `http.MaxBytesReader`, since `HandleCSRF` no longer does.
+- The session cookie needs `SameSite=None`; see [Cookie defaults](#cookie-defaults).
+  The browser then sends it with every cross-site request, so keep every other
+  route behind `HandleCSRF` with the cross-origin check.
+
+**Don't add the provider's origin with `AddTrustedOrigin`.** That exempts it from the
+check on every route. `TestFormPostLogin` in the
+[example app](https://github.com/mikehelmick/go-bananas/tree/main/examples/ssr-oidc)
+runs this layout end to end.
 
 ### Rotate the token on login
 

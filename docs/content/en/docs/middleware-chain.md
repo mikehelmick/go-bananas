@@ -18,7 +18,9 @@ r.Use(middleware.PopulateTraceID())                        // extract upstream t
 r.Use(middleware.PopulateLogger(logging.DefaultLogger()))  // request-scoped logger
 r.Use(middleware.LogRequests())                            // one Info line per request
 r.Use(middleware.SecureHeaders(devMode, middleware.ServerTypeHTML,
-	middleware.WithSSLHost("app.example.com")))            // options: see below
+	middleware.WithSSLHost("app.example.com"),             // options: see below
+	middleware.WithCrossOriginOpenerPolicy("same-origin"),
+	middleware.WithPermissionsPolicy("camera=(), geolocation=(), microphone=()")))
 r.Use(middleware.ProcessNonce())                           // per-request CSP nonce
 r.Use(middleware.ContentSecurityPolicy(
 	"default-src 'self'; script-src 'self' 'nonce-{{nonce}}'; object-src 'none'"))
@@ -33,7 +35,8 @@ app := r.NewRoute().Subrouter()
 app.Use(middleware.RequireSession(store, nil, h))            // load/save the session
 app.Use(middleware.CheckSessionIdleNoAuth(30*time.Minute, onIdle))
 app.Use(middleware.CheckSessionMaxAge(12*time.Hour, onExpired)) // before HandleCSRF
-app.Use(middleware.HandleCSRF(h))                            // after RequireSession
+app.Use(middleware.HandleCSRF(h,                             // after RequireSession
+	middleware.WithCrossOriginProtection(http.NewCrossOriginProtection())))
 app.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
 	ServerName:     "go-bananas",
 	ServerEndpoint: "https://app.example.com", // or AllowedHosts; see below
@@ -72,7 +75,9 @@ is set to ignore `Cache-Control`, also set it not to cache responses with
 - **`HandleCSRF` comes after `RequireSession`** because the CSRF token is stored
   on the session. It limits form-token request bodies to 1 MiB; for upload
   routes that need more, see
-  [the request body limit](sessions-and-csrf#request-body-limit).
+  [the request body limit](sessions-and-csrf#request-body-limit). It can also
+  refuse cross-origin requests; see
+  [the cross-origin check](sessions-and-csrf#cross-origin-check).
 - **`CheckSessionMaxAge` comes after `RequireSession` and before `HandleCSRF`**,
   so an expired session is cleared before its CSRF token is checked or handed
   to templates. Its `onExpired` handler should redirect, not render: `HandleCSRF`
@@ -120,6 +125,8 @@ Defaults:
 | `WithAllowedHosts(hosts...)` | Reject a request whose host is not listed (case-insensitive, port must match exactly) with **400 Bad Request**. Skipped in dev mode. This includes load-balancer and Kubernetes probes that send an IP as the host: allowlist the probe host, or mount `/healthz` outside `SecureHeaders`. |
 | `WithTrustedHostHeaders(headers...)` | Take the host from the first non-empty header (for example `"X-Forwarded-Host"`). **Must be combined with `WithAllowedHosts` or `WithSSLHost`**; otherwise a forged header controls the redirect target, and a warning is logged at startup. |
 | `WithHSTSPreload()` | Add `preload` to `Strict-Transport-Security`. Only use it once the domain and every subdomain are HTTPS-only and you intend to submit it to the preload list. Sites already on the list should add this option. |
+| `WithCrossOriginOpenerPolicy(policy)` | Send `Cross-Origin-Opener-Policy`. We recommend `"same-origin"`; see [Isolation headers](#isolation-headers). |
+| `WithPermissionsPolicy(policy)` | Send `Permissions-Policy`, to turn off browser features you don't use. |
 
 Behind a proxy that rewrites `Host`, either pin the host or allowlist it:
 
@@ -139,6 +146,43 @@ does this outside dev mode: it passes `WithAllowedHosts` with its
 `ALLOWED_HOSTS` and `WithSSLHost` with the host of `SERVER_ENDPOINT`, when each
 is set, and outside dev mode it logs a warning at startup when `SecureHeaders`
 gets neither. Pin your own app the same way.
+
+### Isolation headers
+
+Both headers are off by default (v1.2.0), and an empty value sends no header. The
+values are sent as given, without a check.
+
+- **`Cross-Origin-Opener-Policy: same-origin`** stops a page of another origin that
+  opens your app, or that your app opens, from holding a reference to its window.
+- **`Permissions-Policy`** turns off browser features. List the ones you don't use,
+  such as `camera=(), geolocation=(), microphone=(), payment=(), usb=()`. If you
+  need one, allow it for your own pages: `geolocation=(self)`.
+
+**Sign-in by redirect** works with `same-origin`. **Sign-in in a pop-up** needs care:
+once the pop-up visits the provider, your page sees `popup.closed` as `true` while
+the pop-up is still open, and `window.opener` in the pop-up stays `null`, also when
+it returns to your app. We tested these two ways in Chrome 159:
+
+- **Keep `same-origin` and use a `BroadcastChannel`** (preferred). It works between
+  pages of your own origin, whatever the opener policies are. The callback page
+  announces that it is done, and the first page then reloads. Don't send tokens
+  through it.
+
+  ```js
+  // The page that opened the pop-up.
+  new BroadcastChannel("login").onmessage = () => location.reload();
+  // The callback page, in the pop-up.
+  new BroadcastChannel("login").postMessage("done");
+  window.close();
+  ```
+
+- **If a library needs `window.opener`**, send `same-origin-allow-popups` on the page
+  that opens the pop-up and `unsafe-none` on the callback page. To change the policy
+  for one route, put it on a subrouter with a second `SecureHeaders` that repeats your
+  other options; the inner value wins. With
+  `same-origin-allow-popups` on both, `window.opener` is `null`. It is also `null` if
+  the provider sends its own policy, such as `same-origin`, so this depends on the
+  provider.
 
 ## Template variables and `serverEndpoint`
 

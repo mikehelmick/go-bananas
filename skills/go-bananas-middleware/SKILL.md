@@ -18,7 +18,9 @@ r.Use(middleware.PopulateTraceID())                        // extract upstream t
 r.Use(middleware.PopulateLogger(logging.DefaultLogger()))  // AFTER request/trace id
 r.Use(middleware.LogRequests())                            // access log; AFTER PopulateLogger
 r.Use(middleware.SecureHeaders(devMode, middleware.ServerTypeHTML,
-	middleware.WithSSLHost("app.example.com")))            // see "SecureHeaders options"
+	middleware.WithSSLHost("app.example.com"),             // see "SecureHeaders options"
+	middleware.WithCrossOriginOpenerPolicy("same-origin"),
+	middleware.WithPermissionsPolicy("camera=(), geolocation=(), microphone=()")))
 r.Use(middleware.ProcessNonce())                           // per-request CSP nonce
 r.Use(middleware.ContentSecurityPolicy(
 	"default-src 'self'; script-src 'self' 'nonce-{{nonce}}'; object-src 'none'"))
@@ -33,7 +35,8 @@ app := r.NewRoute().Subrouter()                            // everything below h
 app.Use(middleware.RequireSession(store, nil, h))            // load/save session
 app.Use(middleware.CheckSessionIdleNoAuth(30*time.Minute, onIdle))
 app.Use(middleware.CheckSessionMaxAge(12*time.Hour, onExpired)) // AFTER RequireSession, BEFORE HandleCSRF
-app.Use(middleware.HandleCSRF(h))                            // AFTER RequireSession
+app.Use(middleware.HandleCSRF(h,                             // AFTER RequireSession
+	middleware.WithCrossOriginProtection(http.NewCrossOriginProtection()))) // see "Cross-origin check"
 app.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
 	ServerName:     "app",
 	ServerEndpoint: "https://app.example.com",             // or AllowedHosts; "" otherwise outside dev
@@ -91,6 +94,28 @@ https` is trusted; **`X-Forwarded-Host` is not**; HSTS has no `preload`.
   `WithAllowedHosts` or `WithSSLHost`; alone, a forged header picks the redirect
   target (a warning is logged).
 - `WithHSTSPreload()` — opt in to `preload` (sites already on the list).
+- `WithCrossOriginOpenerPolicy("same-origin")` (v1.2.0) — off by default. Redirect
+  sign-in works with it. In a sign-in pop-up, `window.opener` becomes `null` and
+  the opener sees `popup.closed == true` early: signal with a `BroadcastChannel`
+  instead of `window.opener.postMessage`.
+- `WithPermissionsPolicy("camera=(), ...")` (v1.2.0) — off by default. Turn off
+  features the app doesn't use; check for `getUserMedia` and `geolocation` first.
+
+## Cross-origin check
+
+`WithCrossOriginProtection(p)` (v1.2.0, off by default, recommended) makes
+`HandleCSRF` refuse non-safe requests that the browser reports as cross-origin,
+even with a valid token. `p` is Go's `*http.CrossOriginProtection`.
+
+- The token is still required. Both failures give the same 401; the log line
+  `cross-origin request rejected` tells them apart. `p.SetDenyHandler` is ignored.
+- A nil `p` leaves the check off, with a startup warning.
+- Behind a proxy that changes `Host`, call `p.AddTrustedOrigin` with the app's own
+  public origin. Never copy `X-Forwarded-Host` into `r.Host`.
+- **`form_post` and SAML callbacks:** put that one route on a subrouter without
+  `HandleCSRF` (so not on the root router), protected by single-use `state` and
+  `nonce`, or by `InResponseTo` and the assertion signature. Never trust the
+  provider's origin: that exempts it on every route.
 
 ## CSRF body limit
 
@@ -109,6 +134,9 @@ catch-all `r.NewRoute().Subrouter()` with the default.
 - **CSRF returns 401 on a POST:** the request lacks a valid token. Include
   `{{ .csrfField }}` in the form, or send the `X-CSRF-Token` header (read from
   `{{ .csrfMeta }}`). The dev login and every mutating POST need it.
+- **401 on a POST that has a valid token:** look for `cross-origin request rejected`
+  in the log. The form is on another origin or subdomain, or a proxy changes `Host`
+  (see "Cross-origin check").
 - **413 on a form POST:** the form exceeded `HandleCSRF`'s 1 MiB limit. Raise it
   for that route with `WithCSRFMaxBodyBytes` (see "CSRF body limit").
 - **`_method` override ignored:** `MutateMethod` is under `r.Use` instead of
