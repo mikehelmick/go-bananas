@@ -15,10 +15,14 @@
 package vault
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -163,5 +167,49 @@ func TestSigningKeyVersionsRoundTrip(t *testing.T) {
 	}
 	if id != "k/3" {
 		t.Errorf("CreateKeyVersion = %q, want newest %q", id, "k/3")
+	}
+}
+
+func TestSignBadSignature(t *testing.T) {
+	t.Parallel()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("message"))
+	good, err := key.Sign(rand.Reader, digest[:], crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSig, err := other.Sign(rand.Reader, digest[:], crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrupted := append([]byte(nil), good...)
+	corrupted[len(corrupted)-1] ^= 1
+
+	for name, tc := range map[string]struct {
+		sig []byte
+		ok  bool
+	}{
+		"good":        {good, true},
+		"corrupted":   {corrupted, false},
+		"empty":       {nil, false},
+		"another key": {otherSig, false},
+	} {
+		body := `{"data":{"signature":"vault:v1:` + base64.StdEncoding.EncodeToString(tc.sig) + `"}}`
+		s := &Signer{client: replyingVault(t, http.StatusOK, body).client, name: "k", version: "1", publicKey: key.Public()}
+		sig, err := s.Sign(rand.Reader, digest[:], crypto.SHA256)
+		if tc.ok && (err != nil || !bytes.Equal(sig, tc.sig)) {
+			t.Errorf("%s: Sign = %x, %v; want %x", name, sig, err, tc.sig)
+		}
+		if !tc.ok && (err == nil || sig != nil || !strings.Contains(err.Error(), "does not verify")) {
+			t.Errorf("%s: Sign = %x, %v; want a verification failure", name, sig, err)
+		}
 	}
 }

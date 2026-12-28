@@ -26,6 +26,7 @@ package vault
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -342,7 +343,8 @@ func (s *Signer) Public() crypto.PublicKey {
 // Sign signs the pre-hashed digest via Vault's transit engine, using the
 // signer's key version (not the latest), so the signature matches [Signer.Public].
 // The digest must be a SHA-256 digest: ECDSA P-256 uses only the first 32 bytes
-// of a longer one, so the signature would not cover the rest.
+// of a longer one, so the signature would not cover the rest. The signature is
+// verified before it is returned.
 func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
 	if len(digest) != crypto.SHA256.Size() {
 		return nil, fmt.Errorf("digest is %d bytes, want a %d-byte SHA-256 digest", len(digest), crypto.SHA256.Size())
@@ -372,6 +374,10 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, 
 	b, err := util.Base64Decode(parts[len(parts)-1])
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode signature: %w", err)
+	}
+	pub, ok := s.publicKey.(*ecdsa.PublicKey)
+	if !ok || !ecdsa.VerifyASN1(pub, digest, b) {
+		return nil, errors.New("remote ECDSA signature does not verify")
 	}
 	return b, nil
 }

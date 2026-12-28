@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -67,6 +68,22 @@ func loadWire(t *testing.T) []wireRecording {
 	return recordings
 }
 
+// recordedSignerKey returns the public key of the recorded signing key.
+func recordedSignerKey(t *testing.T, recordings []wireRecording) *ecdsa.PublicKey {
+	t.Helper()
+	for _, rec := range recordings {
+		if rec.Operation == "get-key" {
+			pub, err := x509.ParsePKIXPublicKey(rec.Result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pub.(*ecdsa.PublicKey)
+		}
+	}
+	t.Fatal("no recording of get-key")
+	return nil
+}
+
 // decodeRequest parses a request body, replacing the base64url "value" with the
 // decoded bytes because v1.1 padded it.
 func decodeRequest(t *testing.T, body []byte) map[string]any {
@@ -93,6 +110,8 @@ func decodeRequest(t *testing.T, body []byte) map[string]any {
 func TestWireCompatible(t *testing.T) {
 	t.Parallel()
 
+	recordings := loadWire(t)
+	signerKey := recordedSignerKey(t, recordings)
 	operations := map[string]func(ctx context.Context, kv *KeyVault, in []byte) ([]byte, error){
 		"encrypt": func(ctx context.Context, kv *KeyVault, in []byte) ([]byte, error) {
 			return kv.Encrypt(ctx, "myvault/rsa/v1", in, nil)
@@ -115,7 +134,7 @@ func TestWireCompatible(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			signer := &Signer{client: client, key: "signer", version: "v1"}
+			signer := &Signer{client: client, key: "signer", version: "v1", publicKey: signerKey}
 			return signer.Sign(rand.Reader, in, crypto.SHA256)
 		},
 		"list-versions": func(ctx context.Context, kv *KeyVault, _ []byte) ([]byte, error) {
@@ -137,7 +156,7 @@ func TestWireCompatible(t *testing.T) {
 	}
 
 	seen := make(map[string]bool)
-	for i, rec := range loadWire(t) {
+	for i, rec := range recordings {
 		seen[rec.Operation] = true
 		t.Run(fmt.Sprintf("%d_%s", i, rec.Operation), func(t *testing.T) {
 			t.Parallel()

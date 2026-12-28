@@ -625,8 +625,12 @@ func TestNewSigner_ECDSAUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := signer.(*gcpkms.Signer); !ok {
-		t.Errorf("signer is %T, want *gcpkms.Signer", signer)
+	// The methods of *gcpkms.Signer are still there.
+	if _, ok := signer.(interface {
+		DigestAlgorithm() crypto.Hash
+		WithContext(ctx context.Context) *gcpkms.Signer
+	}); !ok {
+		t.Errorf("signer %T lacks the methods of *gcpkms.Signer", signer)
 	}
 	checkCalls(t, f, &kmspb.GetPublicKeyRequest{Name: version})
 
@@ -710,4 +714,55 @@ func TestCreateSigningKeyWithAlgorithm_ExistingLevel(t *testing.T) {
 			t.Errorf("%s: got %q, %v; want ErrProtectionLevelUnavailable", level, id, err)
 		}
 	}
+}
+
+func TestECDSASigner_BadSignature(t *testing.T) {
+	t.Parallel()
+
+	other, err := newFakeSigner(kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("msg"))
+	otherSig, err := other.Sign(rand.Reader, digest[:], crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]func(*kmspb.AsymmetricSignResponse){
+		"corrupted":   func(r *kmspb.AsymmetricSignResponse) { r.Signature[len(r.Signature)-1] ^= 1 },
+		"empty":       func(r *kmspb.AsymmetricSignResponse) { r.Signature = nil },
+		"another key": func(r *kmspb.AsymmetricSignResponse) { r.Signature = otherSig },
+	}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeKMS{editSign: edit}
+			k := newFake(t, f)
+			signer, err := k.NewSigner(t.Context(), mustCreate(t, k, f, "k", keys.ECDSAP256))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+			if err == nil || sig != nil || !strings.Contains(err.Error(), "does not verify") {
+				t.Errorf("Sign = %x, %v; want a verification failure", sig, err)
+			}
+		})
+	}
+}
+
+func TestECDSASigner_WrongDigestLength(t *testing.T) {
+	t.Parallel()
+	f := &fakeKMS{}
+	k := newFake(t, f)
+	signer, err := k.NewSigner(t.Context(), mustCreate(t, k, f, "k", keys.ECDSAP256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.calls()
+	for _, n := range []int{0, 31, 33, 64} {
+		if sig, err := signer.Sign(rand.Reader, make([]byte, n), crypto.SHA256); err == nil || sig != nil {
+			t.Errorf("Sign of %d bytes = %x, %v; want an error", n, sig, err)
+		}
+	}
+	checkCalls(t, f)
 }

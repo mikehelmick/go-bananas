@@ -27,8 +27,10 @@ package gcp
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	kms "cloud.google.com/go/kms/apiv1"
@@ -92,7 +94,8 @@ func NewGoogleCloudKMS(ctx context.Context, cfg *keys.Config) (keys.KeyManager, 
 	return &GoogleCloudKMS{client: client, useHSM: cfg.CreateHSMKeys}, nil
 }
 
-// NewSigner returns a signer for the named Cloud KMS key version.
+// NewSigner returns a signer for the named Cloud KMS key version. An ECDSA
+// signer takes a digest, and checks each signature before returning it.
 //
 // An ML-DSA key must use one of the PQ_SIGN_ML_DSA_*_EXTERNAL_MU algorithms. Its
 // signer takes the whole message with a zero hash, sends Cloud KMS only a
@@ -104,6 +107,9 @@ func (k *GoogleCloudKMS) NewSigner(ctx context.Context, keyID string) (crypto.Si
 	// request and the errors that other keys have always had.
 	signer, err := gcpkms.NewSigner(ctx, k.client, keyID)
 	if err == nil {
+		if pub, ok := signer.Public().(*ecdsa.PublicKey); ok {
+			return &ecdsaSigner{Signer: signer, pub: pub}, nil
+		}
 		return signer, nil
 	}
 	if !mayBePQC(ctx, keyID, err) {
@@ -118,6 +124,27 @@ func (k *GoogleCloudKMS) NewSigner(ctx context.Context, keyID string) (crypto.Si
 		return nil, fmt.Errorf("failed to create ML-DSA signer: %w", err)
 	}
 	return pqcSigner, nil
+}
+
+// ecdsaSigner is a gcpkms signer that checks each signature. It has the methods
+// of the embedded signer, but a signer returned by its WithContext method does
+// not check.
+type ecdsaSigner struct {
+	*gcpkms.Signer
+	pub *ecdsa.PublicKey
+}
+
+// Sign signs digest and verifies the signature before returning it. gcpkms
+// checks the digest's length.
+func (s *ecdsaSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	sig, err := s.Signer.Sign(rand, digest, opts)
+	if err != nil {
+		return nil, err
+	}
+	if !ecdsa.VerifyASN1(s.pub, digest, sig) {
+		return nil, errors.New("remote ECDSA signature does not verify")
+	}
+	return sig, nil
 }
 
 // Encrypt encrypts plaintext with the named key and optional AAD.

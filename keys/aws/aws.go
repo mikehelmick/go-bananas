@@ -26,12 +26,15 @@ package aws
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/lstoll/awskms"
 	"github.com/mikehelmick/go-bananas/keys"
 )
@@ -70,6 +73,9 @@ func NewKMS(ctx context.Context, _ *keys.Config) (keys.KeyManager, error) {
 // signer stays on the key that keyID named when it was opened, even if keyID is
 // an alias that later moves. Create these keys in AWS: this package does not.
 //
+// An ECDSA or RSA signer signs a digest. ECDSA and ML-DSA signatures are
+// verified before they are returned.
+//
 // Signing does not use ctx. To set a context for one signature, pass
 // [awskms.SignerOpts] to Sign.
 func (s *KMS) NewSigner(ctx context.Context, keyID string) (crypto.Signer, error) {
@@ -83,20 +89,57 @@ func (s *KMS) NewSigner(ctx context.Context, keyID string) (crypto.Signer, error
 		}
 	}
 	// awskms handles every other key, and a failed request, as it always has.
-	return awskms.NewSigner(ctx, &fetchedKeyClient{Client: s.client, key: key, err: err}, keyID)
+	client := &signerClient{Client: s.client, key: key, err: err}
+	signer, err := awskms.NewSigner(ctx, client, keyID)
+	if err != nil {
+		return nil, err
+	}
+	client.public = signer.Public()
+	return signer, nil
 }
 
-// fetchedKeyClient is a KMS client that answers GetPublicKey with a result
-// already received, so that awskms does not request it a second time.
-type fetchedKeyClient struct {
+// signerClient is the KMS client of one signer from awskms. It answers
+// GetPublicKey with a result already received, so that awskms does not request
+// it a second time, and it checks each signature, which awskms does not.
+type signerClient struct {
 	*kms.Client
-	key *kms.GetPublicKeyOutput
-	err error
+	key    *kms.GetPublicKeyOutput
+	err    error
+	public crypto.PublicKey
 }
 
 // GetPublicKey returns the result already received.
-func (c *fetchedKeyClient) GetPublicKey(context.Context, *kms.GetPublicKeyInput, ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+func (c *signerClient) GetPublicKey(context.Context, *kms.GetPublicKeyInput, ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
 	return c.key, c.err
+}
+
+// Sign signs the digest in in. It returns an error if the digest has the wrong
+// length for the algorithm, or if an ECDSA signature does not verify.
+func (c *signerClient) Sign(ctx context.Context, in *kms.SignInput, opts ...func(*kms.Options)) (*kms.SignOutput, error) {
+	if want := digestSize(in.SigningAlgorithm); len(in.Message) != want {
+		return nil, fmt.Errorf("digest is %d bytes, want %d for %s", len(in.Message), want, in.SigningAlgorithm)
+	}
+	out, err := c.Client.Sign(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if pub, ok := c.public.(*ecdsa.PublicKey); ok && !ecdsa.VerifyASN1(pub, in.Message, out.Signature) {
+		return nil, errors.New("remote ECDSA signature does not verify")
+	}
+	return out, nil
+}
+
+// digestSize returns the length of the digest that alg signs. Every algorithm
+// that awskms uses names its hash at the end.
+func digestSize(alg types.SigningAlgorithmSpec) int {
+	switch s := string(alg); {
+	case strings.HasSuffix(s, "_SHA_256"):
+		return crypto.SHA256.Size()
+	case strings.HasSuffix(s, "_SHA_384"):
+		return crypto.SHA384.Size()
+	default:
+		return crypto.SHA512.Size()
+	}
 }
 
 // Encrypt encrypts plaintext with the named key, binding the AAD via the KMS

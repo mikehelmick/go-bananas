@@ -36,6 +36,7 @@ import (
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/lstoll/awskms"
 	"github.com/mikehelmick/go-bananas/internal/mldsamu"
 	"github.com/mikehelmick/go-bananas/keys"
@@ -552,5 +553,76 @@ func TestNewSigner_ECDSAWithoutKeyARN(t *testing.T) {
 	})
 	if signer, err := km.NewSigner(t.Context(), testKeyAlias); !errors.Is(err, errNoKeyARN) || signer != nil {
 		t.Errorf("NewSigner = %v, %v; want %v", signer, err, errNoKeyARN)
+	}
+}
+
+func TestECDSASigner_BadSignature(t *testing.T) {
+	t.Parallel()
+
+	other := newFakeECDSA(t).private
+	cases := map[string]func(*fakeKMS){
+		"corrupted": func(f *fakeKMS) {
+			f.tamper = func(sig []byte) []byte { sig[len(sig)-1] ^= 1; return sig }
+		},
+		"empty": func(f *fakeKMS) {
+			f.tamper = func([]byte) []byte { return nil }
+		},
+		"another key": func(f *fakeKMS) { f.private = other },
+	}
+	digest := sha256.Sum256([]byte("message"))
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFakeECDSA(t)
+			change(fake)
+			signer, err := (&KMS{client: fake.client(t)}).NewSigner(t.Context(), testKeyARN)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+			if err == nil || sig != nil || !strings.Contains(err.Error(), "does not verify") {
+				t.Errorf("Sign = %x, %v; want a verification failure", sig, err)
+			}
+		})
+	}
+}
+
+func TestECDSASigner_WrongDigestLength(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeECDSA(t)
+	signer, err := (&KMS{client: fake.client(t)}).NewSigner(t.Context(), testKeyARN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{0, 31, 33, 48} {
+		if sig, err := signer.Sign(rand.Reader, make([]byte, n), crypto.SHA256); err == nil || sig != nil {
+			t.Errorf("Sign of %d bytes = %x, %v; want an error", n, sig, err)
+		}
+	}
+	if got := fake.calls("Sign"); len(got) != 0 {
+		t.Errorf("wrong digests reached KMS: %+v", got)
+	}
+}
+
+// Each algorithm that awskms uses must have the length of its own hash.
+func TestDigestSize(t *testing.T) {
+	t.Parallel()
+
+	for alg, want := range map[types.SigningAlgorithmSpec]int{
+		types.SigningAlgorithmSpecEcdsaSha256:          32,
+		types.SigningAlgorithmSpecEcdsaSha384:          48,
+		types.SigningAlgorithmSpecEcdsaSha512:          64,
+		types.SigningAlgorithmSpecRsassaPssSha256:      32,
+		types.SigningAlgorithmSpecRsassaPssSha384:      48,
+		types.SigningAlgorithmSpecRsassaPssSha512:      64,
+		types.SigningAlgorithmSpecRsassaPkcs1V15Sha256: 32,
+		types.SigningAlgorithmSpecRsassaPkcs1V15Sha384: 48,
+		types.SigningAlgorithmSpecRsassaPkcs1V15Sha512: 64,
+	} {
+		if got := digestSize(alg); got != want {
+			t.Errorf("digestSize(%s) = %d, want %d", alg, got, want)
+		}
 	}
 }

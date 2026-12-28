@@ -522,9 +522,13 @@ func (s *Signer) Public() crypto.PublicKey {
 	return s.publicKey
 }
 
-// Sign signs the digest via Key Vault, converting the IEEE-1363 signature to
-// ASN.1 so it interoperates with the rest of the framework.
+// Sign signs the SHA-256 digest via Key Vault, converting the IEEE-1363
+// signature to ASN.1 so it interoperates with the rest of the framework. The
+// signature is verified before it is returned.
 func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+	if len(digest) != crypto.SHA256.Size() {
+		return nil, fmt.Errorf("digest is %d bytes, want a %d-byte SHA-256 digest", len(digest), crypto.SHA256.Size())
+	}
 	ctx := context.Background()
 	result, err := s.client.Sign(ctx, s.key, s.version, azkeys.SignParameters{
 		Algorithm: to.Ptr(azkeys.SignatureAlgorithmES256),
@@ -540,6 +544,9 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, 
 	b, err := convert1363ToASN1(result.Result)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to asn1: %w", err)
+	}
+	if !ecdsa.VerifyASN1(s.publicKey, digest, b) {
+		return nil, errors.New("remote ECDSA signature does not verify")
 	}
 	return b, nil
 }
