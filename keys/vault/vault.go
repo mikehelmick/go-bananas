@@ -27,6 +27,7 @@ import (
 	"context"
 	"crypto"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -45,6 +46,7 @@ func init() {
 }
 
 var (
+	_ keys.AADBinder         = (*HashiCorpVault)(nil)
 	_ keys.KeyManager        = (*HashiCorpVault)(nil)
 	_ keys.SigningKeyManager = (*HashiCorpVault)(nil)
 	_ crypto.Signer          = (*Signer)(nil)
@@ -264,6 +266,33 @@ func (v *HashiCorpVault) Decrypt(_ context.Context, id string, ciphertext, aad [
 		return nil, fmt.Errorf("unable to decode plaintext: %w", err)
 	}
 	return decoded, nil
+}
+
+// BindsAAD reports whether the named transit key checks AAD, which is sent as the
+// transit context. Vault uses the context only for keys created with
+// derived=true, and ignores it for all others. It needs the read capability on
+// transit/keys/<name>.
+func (v *HashiCorpVault) BindsAAD(ctx context.Context, id string) (bool, error) {
+	k, err := parseKeyID(id)
+	if err != nil {
+		return false, err
+	}
+	secret, err := v.client.Logical().ReadWithContext(ctx, fmt.Sprintf("transit/keys/%s", k.Name))
+	if err != nil {
+		// Vault's error text includes the response body, so report the status only.
+		if respErr, ok := errors.AsType[*vaultapi.ResponseError](err); ok {
+			return false, fmt.Errorf("unable to read key: status %d", respErr.StatusCode)
+		}
+		return false, fmt.Errorf("unable to read key: %w", err)
+	}
+	if secret == nil || secret.Data == nil {
+		return false, fmt.Errorf("key does not exist")
+	}
+	derived, ok := secret.Data["derived"].(bool)
+	if !ok {
+		return false, fmt.Errorf("missing or invalid derived field")
+	}
+	return derived, nil
 }
 
 // Signer is a [crypto.Signer] backed by a Vault transit key.

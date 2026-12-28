@@ -46,6 +46,7 @@ func init() {
 }
 
 var (
+	_ keys.AADBinder         = (*GoogleCloudKMS)(nil)
 	_ keys.KeyManager        = (*GoogleCloudKMS)(nil)
 	_ keys.SigningKeyManager = (*GoogleCloudKMS)(nil)
 )
@@ -119,6 +120,12 @@ func (k *GoogleCloudKMS) Decrypt(ctx context.Context, keyID string, ciphertext, 
 		return nil, fmt.Errorf("failed to decrypt: %w", err)
 	}
 	return result.Plaintext, nil
+}
+
+// BindsAAD reports that every key checks AAD: Cloud KMS symmetric decryption
+// fails unless it matches.
+func (k *GoogleCloudKMS) BindsAAD(_ context.Context, _ string) (bool, error) {
+	return true, nil
 }
 
 // CreateSigningKey creates an asymmetric-signing crypto key. If it already

@@ -39,7 +39,10 @@ func init() {
 	keys.RegisterManager("AWS_KMS", NewKMS)
 }
 
-var _ keys.KeyManager = (*KMS)(nil)
+var (
+	_ keys.AADBinder  = (*KMS)(nil)
+	_ keys.KeyManager = (*KMS)(nil)
+)
 
 // KMS is a [github.com/mikehelmick/go-bananas/keys.KeyManager] backed by AWS
 // KMS.
@@ -91,4 +94,10 @@ func (s *KMS) Decrypt(ctx context.Context, keyID string, ciphertext, aad []byte)
 		return nil, fmt.Errorf("failed to decrypt: %w", err)
 	}
 	return output.Plaintext, nil
+}
+
+// BindsAAD reports that every key checks AAD: it is sent as the KMS encryption
+// context, which must match to decrypt.
+func (s *KMS) BindsAAD(_ context.Context, _ string) (bool, error) {
+	return true, nil
 }

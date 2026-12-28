@@ -221,6 +221,12 @@ func (k *Filesystem) Decrypt(_ context.Context, keyID string, ciphertext, aad []
 	return plaintext, nil
 }
 
+// BindsAAD reports that every encryption key checks AAD, because all of them use
+// AES-GCM.
+func (k *Filesystem) BindsAAD(_ context.Context, _ string) (bool, error) {
+	return true, nil
+}
+
 // SigningKeyVersions lists the versions of the parent signing key, newest first.
 func (k *Filesystem) SigningKeyVersions(_ context.Context, parent string) ([]SigningKeyVersion, error) {
 	k.mu.RLock()
