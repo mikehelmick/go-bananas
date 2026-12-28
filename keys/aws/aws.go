@@ -78,6 +78,9 @@ func (s *KMS) NewSigner(ctx context.Context, keyID string) (crypto.Signer, error
 		if params, ok := mldsaKeySpecs[key.KeySpec]; ok {
 			return newMLDSASigner(s.client, key, params)
 		}
+		if key.KeyId == nil {
+			return nil, errNoKeyARN // awskms does not check.
+		}
 	}
 	// awskms handles every other key, and a failed request, as it always has.
 	return awskms.NewSigner(ctx, &fetchedKeyClient{Client: s.client, key: key, err: err}, keyID)

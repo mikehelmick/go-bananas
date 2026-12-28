@@ -32,6 +32,8 @@ import (
 	"github.com/mikehelmick/go-bananas/internal/mldsamu"
 )
 
+var errNoKeyARN = errors.New("KMS returned no key ARN")
+
 // mldsaKeySpecs are the KMS key specs that [mldsaSigner] handles.
 var mldsaKeySpecs = map[types.KeySpec]mldsa.Parameters{
 	types.KeySpecMlDsa44: mldsa.MLDSA44(),
@@ -58,7 +60,7 @@ func newMLDSASigner(client *kms.Client, key *kms.GetPublicKeyOutput, params mlds
 
 	// The signer is pinned to this ARN, so it must not be an alias.
 	if key.KeyId == nil {
-		return nil, errors.New("KMS returned no key ARN")
+		return nil, errNoKeyARN
 	}
 	parsed, err := arn.Parse(*key.KeyId)
 	if err != nil || !strings.HasPrefix(parsed.Resource, "key/") {

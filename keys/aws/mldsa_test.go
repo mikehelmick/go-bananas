@@ -24,6 +24,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -538,5 +539,18 @@ func TestNewSigner_ECDSAErrorsUnchanged(t *testing.T) {
 				t.Errorf("got %d GetPublicKey calls, want one each", n)
 			}
 		})
+	}
+}
+
+func TestNewSigner_ECDSAWithoutKeyARN(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeECDSA(t)
+	key := base64.StdEncoding.EncodeToString(fake.publicKey)
+	km := replyingKMS(func(string) (int, string) {
+		return http.StatusOK, `{"KeySpec":"ECC_NIST_P256","KeyUsage":"SIGN_VERIFY","SigningAlgorithms":["ECDSA_SHA_256"],"PublicKey":"` + key + `"}`
+	})
+	if signer, err := km.NewSigner(t.Context(), testKeyAlias); !errors.Is(err, errNoKeyARN) || signer != nil {
+		t.Errorf("NewSigner = %v, %v; want %v", signer, err, errNoKeyARN)
 	}
 }
