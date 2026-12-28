@@ -213,3 +213,28 @@ func TestSignBadSignature(t *testing.T) {
 		}
 	}
 }
+
+// TestSignAcceptsLongerDigests checks that SHA-384 and SHA-512 digests, which
+// earlier releases signed, still work.
+func TestSignAcceptsLongerDigests(t *testing.T) {
+	t.Parallel()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+		digest := make([]byte, h.Size())
+		_, _ = rand.Read(digest)
+		want, err := ecdsa.SignASN1(rand.Reader, key, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"data":{"signature":"vault:v1:` + base64.StdEncoding.EncodeToString(want) + `"}}`
+		s := &Signer{client: replyingVault(t, http.StatusOK, body).client, name: "k", version: "1", publicKey: &key.PublicKey}
+		got, err := s.Sign(rand.Reader, digest, h)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("Sign of a %v digest = %x, %v; want %x", h, got, err, want)
+		}
+	}
+}

@@ -340,12 +340,14 @@ func (s *Signer) Public() crypto.PublicKey {
 
 // Sign signs the pre-hashed digest via Vault's transit engine, using the
 // signer's key version (not the latest), so the signature matches [Signer.Public].
-// The digest must be a SHA-256 digest: ECDSA P-256 uses only the first 32 bytes
-// of a longer one, so the signature would not cover the rest. The signature is
-// verified before it is returned.
+// The input must have the length of a SHA-256, SHA-384 or SHA-512 digest. ECDSA
+// P-256 uses only its first 32 bytes, so a signature over a whole message would
+// not cover the rest. The signature is verified before it is returned.
 func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
-	if len(digest) != crypto.SHA256.Size() {
-		return nil, fmt.Errorf("digest is %d bytes, want a %d-byte SHA-256 digest", len(digest), crypto.SHA256.Size())
+	switch len(digest) {
+	case crypto.SHA256.Size(), crypto.SHA384.Size(), crypto.SHA512.Size():
+	default:
+		return nil, fmt.Errorf("input is %d bytes, not a SHA-256, SHA-384 or SHA-512 digest", len(digest))
 	}
 	req, err := s.signRequest(digest)
 	if err != nil {

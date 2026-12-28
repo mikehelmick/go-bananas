@@ -70,7 +70,7 @@ func TestSignRejectsWrongDigestLength(t *testing.T) {
 
 	client := replyingVault(t, http.StatusOK, `{"data":{"signature":"vault:v1:AAAA"}}`).client
 	s := &Signer{client: client, name: "k", version: "1"}
-	for _, n := range []int{0, 31, 33, 64} {
+	for _, n := range []int{0, 31, 33, 47, 63, 65, 1000} {
 		for _, opts := range []crypto.SignerOpts{nil, crypto.SHA256} {
 			sig, err := s.Sign(rand.Reader, make([]byte, n), opts)
 			if err == nil || sig != nil || !strings.Contains(err.Error(), "digest") {
