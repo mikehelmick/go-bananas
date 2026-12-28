@@ -27,6 +27,7 @@ import (
 	"context"
 	"crypto"
 	"encoding/base64"
+	"errors"
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -108,6 +109,9 @@ func (s *KMS) Encrypt(ctx context.Context, keyID string, plaintext, aad []byte) 
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt: %w", err)
 	}
+	if len(output.CiphertextBlob) == 0 {
+		return nil, errors.New("failed to encrypt: response has no ciphertext")
+	}
 	return output.CiphertextBlob, nil
 }
 
@@ -122,6 +126,9 @@ func (s *KMS) Decrypt(ctx context.Context, keyID string, ciphertext, aad []byte)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt: %w", err)
+	}
+	if output.Plaintext == nil {
+		return nil, errors.New("failed to decrypt: response has no plaintext")
 	}
 	return output.Plaintext, nil
 }

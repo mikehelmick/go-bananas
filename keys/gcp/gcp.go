@@ -130,6 +130,9 @@ func (k *GoogleCloudKMS) Encrypt(ctx context.Context, keyID string, plaintext, a
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt: %w", err)
 	}
+	if len(result.Ciphertext) == 0 {
+		return nil, errors.New("failed to encrypt: response has no ciphertext")
+	}
 	return result.Ciphertext, nil
 }
 

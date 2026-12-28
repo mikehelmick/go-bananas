@@ -79,3 +79,26 @@ func TestSignRejectsWrongDigestLength(t *testing.T) {
 		}
 	}
 }
+
+func TestEncryptRejectsEmptyCiphertext(t *testing.T) {
+	t.Parallel()
+
+	v := replyingVault(t, http.StatusOK, `{"data":{"ciphertext":""}}`)
+	if got, err := v.Encrypt(t.Context(), "k/1", []byte("p"), nil); err == nil || got != nil {
+		t.Errorf("Encrypt = %q, %v; want an error", got, err)
+	}
+}
+
+// A key can encrypt an empty plaintext, so decrypting one is not an error.
+func TestDecryptEmptyPlaintext(t *testing.T) {
+	t.Parallel()
+
+	v := replyingVault(t, http.StatusOK, `{"data":{"plaintext":""}}`)
+	if got, err := v.Decrypt(t.Context(), "k/1", []byte("c"), nil); err != nil || len(got) != 0 {
+		t.Errorf("Decrypt = %q, %v; want an empty plaintext", got, err)
+	}
+	v = replyingVault(t, http.StatusOK, `{"data":{}}`)
+	if got, err := v.Decrypt(t.Context(), "k/1", []byte("c"), nil); err == nil || got != nil {
+		t.Errorf("Decrypt without a plaintext field = %q, %v; want an error", got, err)
+	}
+}

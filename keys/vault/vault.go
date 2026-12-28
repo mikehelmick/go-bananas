@@ -244,6 +244,9 @@ func (v *HashiCorpVault) Encrypt(_ context.Context, id string, plaintext, aad []
 	if !ok {
 		return nil, fmt.Errorf("encryption returned no string ciphertext")
 	}
+	if ciphertext == "" {
+		return nil, fmt.Errorf("encryption returned an empty ciphertext")
+	}
 	return []byte(ciphertext), nil
 }
 
