@@ -1172,3 +1172,34 @@ func TestAdminRequiresVerifiedEmail(t *testing.T) {
 		})
 	}
 }
+
+// TestStaticAssetsCarryNoSession checks that assets are served outside the
+// session, so a CDN can cache them, and that pages are never shared-cacheable.
+func TestStaticAssetsCarryNoSession(t *testing.T) {
+	srv, client := newTestServer(t)
+
+	for _, tc := range []struct {
+		path   string
+		cookie bool
+	}{
+		{"/static/css/app.css", false},
+		{"/healthz", false},
+		{"/readyz", false},
+		{"/", true},
+	} {
+		resp, err := client.Get(srv.URL + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		_, _ = readClose(resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", tc.path, resp.StatusCode)
+		}
+		if got := len(resp.Cookies()) > 0; got != tc.cookie {
+			t.Errorf("%s sets a cookie = %v, want %v", tc.path, got, tc.cookie)
+		}
+		if tc.cookie && resp.Header.Get("Cache-Control") != "private" {
+			t.Errorf("%s Cache-Control = %q, want private", tc.path, resp.Header.Get("Cache-Control"))
+		}
+	}
+}

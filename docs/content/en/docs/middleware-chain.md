@@ -23,34 +23,41 @@ r.Use(middleware.ProcessNonce())                           // per-request CSP no
 r.Use(middleware.ContentSecurityPolicy(
 	"default-src 'self'; script-src 'self' 'nonce-{{nonce}}'; object-src 'none'"))
 r.Use(middleware.GzipResponse())
-r.Use(middleware.RequireSession(store, nil, h))            // load/save the session
-r.Use(middleware.CheckSessionIdleNoAuth(30*time.Minute, onIdle))
-r.Use(middleware.CheckSessionMaxAge(12*time.Hour, onExpired)) // before HandleCSRF
-r.Use(middleware.HandleCSRF(h))                            // after RequireSession
-r.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
+
+// Static assets carry no session, so a CDN can cache them.
+static := middleware.ConfigureStaticAssets(devMode)
+r.PathPrefix("/static/").Handler(static(http.FileServerFS(assets))).Methods(http.MethodGet, http.MethodHead)
+
+// Everything below gets a session.
+app := r.NewRoute().Subrouter()
+app.Use(middleware.RequireSession(store, nil, h))            // load/save the session
+app.Use(middleware.CheckSessionIdleNoAuth(30*time.Minute, onIdle))
+app.Use(middleware.CheckSessionMaxAge(12*time.Hour, onExpired)) // before HandleCSRF
+app.Use(middleware.HandleCSRF(h))                            // after RequireSession
+app.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
 	ServerName:     "go-bananas",
 	ServerEndpoint: "https://app.example.com", // or AllowedHosts; see below
 	DevMode:        devMode,
 }))
-r.Use(middleware.InjectCurrentPath())
-r.Use(middleware.ProcessLocale(locales))                   // i18n — see the i18n guide
+app.Use(middleware.InjectCurrentPath())
+app.Use(middleware.ProcessLocale(locales))                   // i18n — see the i18n guide
 
 // Every route names its methods.
-r.HandleFunc("/", home).Methods(http.MethodGet)
-r.HandleFunc("/notes/{id}", deleteNote).Methods(http.MethodDelete)
+app.HandleFunc("/", home).Methods(http.MethodGet)
+app.HandleFunc("/notes/{id}", deleteNote).Methods(http.MethodDelete)
 
 // MutateMethod wraps the router; it is not installed with r.Use.
 handler := middleware.MutateMethod()(r)
 ```
 
-Pass `handler` (not `r`) to the [server](server). Don't forget the static assets
-the renderer's SRI tags point at — serve them with cache headers via
-`ConfigureStaticAssets`:
+Pass `handler` (not `r`) to the [server](server).
 
-```go
-static := middleware.ConfigureStaticAssets(devMode)
-r.PathPrefix("/static/").Handler(static(http.FileServerFS(assets))).Methods(http.MethodGet, http.MethodHead)
-```
+Keep the static assets on the outer router, as above. `RequireSession` sets the
+session cookie on every response, so it marks each one `Cache-Control: private` and
+removes CDN headers such as `CDN-Cache-Control`.
+Assets behind it still load, but only browsers cache them, not a CDN. If your CDN
+is set to ignore `Cache-Control`, also set it not to cache responses with
+`Set-Cookie`.
 
 ## Why the order matters
 

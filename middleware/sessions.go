@@ -57,6 +57,11 @@ func RequireNamedSession(store sessions.Store, name string, splitValues []any, h
 // It records a created-at time on sessions that lack one, which
 // [CheckSessionMaxAge] reads.
 //
+// Every response carries the session cookie, so shared caches must not store
+// it: Cache-Control loses "public" and "s-maxage" and gains "private", and CDN
+// headers such as CDN-Cache-Control are removed. Serve files that a CDN should
+// cache from a route without this middleware.
+//
 // splitValues names session keys whose values are large enough to warrant their
 // own cookie (browsers cap individual cookies at ~4KB); each listed key is split
 // out into a separate companion cookie on save and rejoined on load. Each
@@ -242,6 +247,15 @@ func buildHandler(store sessions.Store, name string, splitValues []any, h *rende
 						saveErr = errors.Join(saveErr, err)
 					}
 				})
+				// Outside once: the handler may set Cache-Control after an
+				// informational response has already saved the session.
+				if saveErr != nil {
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Del("Expires")
+					dropCDNHeaders(w.Header())
+				} else if len(w.Header().Values("Set-Cookie")) > 0 {
+					forbidSharedCaching(w.Header())
+				}
 				return saveErr
 			}
 
@@ -251,6 +265,13 @@ func buildHandler(store sessions.Store, name string, splitValues []any, h *rende
 				logger: logger,
 			}
 
+			// The handler may change Cache-Control after its first write and then
+			// panic, while a writer such as gzip still holds back the headers.
+			defer func() {
+				if len(w.Header().Values("Set-Cookie")) > 0 {
+					forbidSharedCaching(w.Header())
+				}
+			}()
 			next.ServeHTTP(bfbw, r)
 
 			// Ensure the session is saved - this happens if no bytes were written

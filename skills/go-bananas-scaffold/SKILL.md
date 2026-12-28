@@ -83,30 +83,34 @@ func main() {
 	r.Use(middleware.ContentSecurityPolicy(
 		"default-src 'self'; script-src 'self' 'nonce-{{nonce}}'; object-src 'none'"))
 	r.Use(middleware.GzipResponse())
-	r.Use(middleware.RequireSession(store, nil, h))
-	r.Use(middleware.CheckSessionMaxAge(12*time.Hour, func(w http.ResponseWriter, req *http.Request) {
-		response.SeeOther(w, req, "/") // redirect, don't render
-	}))
-	r.Use(middleware.HandleCSRF(h))
-	r.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
-		ServerName:     "my-app",
-		ServerEndpoint: cfg.ServerEndpoint, // otherwise serverEndpoint is "" outside dev mode
-		DevMode:        devMode,
-	}))
-	r.Use(middleware.InjectCurrentPath())
 
 	// REQUIRED: serve the embedded static assets the SRI tags point at,
-	// or every page's CSS/JS will 404.
+	// or every page's CSS/JS will 404. Outside the session, so a CDN can
+	// cache them.
 	static := middleware.ConfigureStaticAssets(devMode)
 	r.PathPrefix("/static/").Handler(static(http.FileServerFS(assets))).Methods(http.MethodGet, http.MethodHead)
 
 	// Liveness/readiness probes.
 	r.Handle("/healthz", server.HealthzHandler()).Methods(http.MethodGet)
 
-	r.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
+	// Everything below gets a session.
+	app := r.NewRoute().Subrouter()
+	app.Use(middleware.RequireSession(store, nil, h))
+	app.Use(middleware.CheckSessionMaxAge(12*time.Hour, func(w http.ResponseWriter, req *http.Request) {
+		response.SeeOther(w, req, "/") // redirect, don't render
+	}))
+	app.Use(middleware.HandleCSRF(h))
+	app.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
+		ServerName:     "my-app",
+		ServerEndpoint: cfg.ServerEndpoint, // otherwise serverEndpoint is "" outside dev mode
+		DevMode:        devMode,
+	}))
+	app.Use(middleware.InjectCurrentPath())
+
+	app.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
 		h.RenderHTML(w, "home", homeData(req, messageForm{}, nil))
 	}).Methods(http.MethodGet)
-	r.HandleFunc("/submit", handleSubmit(h)).Methods(http.MethodPost)
+	app.HandleFunc("/submit", handleSubmit(h)).Methods(http.MethodPost)
 	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		response.NotFound(w, req, h)
 	})

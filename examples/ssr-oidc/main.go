@@ -252,27 +252,9 @@ func (a *app) router() http.Handler {
 	r.Use(middleware.ProcessNonce())
 	r.Use(middleware.ContentSecurityPolicy(csp))
 	r.Use(middleware.GzipResponse())
-	r.Use(middleware.RequireSession(a.store, nil, a.renderer))
-	// Expire sessions idle for more than 30 minutes: discard the stale session
-	// (logging out any idle user) and send the visitor back to the home page,
-	// which issues a fresh session.
-	r.Use(middleware.CheckSessionIdleNoAuth(30*time.Minute, func(w http.ResponseWriter, r *http.Request) {
-		resetSession(r)
-		response.SeeOther(w, r, "/")
-	}))
-	r.Use(middleware.HandleCSRF(a.renderer))
-	r.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
-		ServerName:     "go-bananas",
-		ServerEndpoint: a.serverEndpoint,
-		AllowedHosts:   a.allowedHosts,
-		BuildID:        a.buildID,
-		DevMode:        a.devMode,
-	}))
-	r.Use(middleware.InjectCurrentPath())
-	r.Use(middleware.ProcessLocale(a.locales))
-	r.Use(a.injectPrincipal)
 
-	// Serve the embedded static assets the renderer's SRI tags point at.
+	// Serve the embedded static assets the renderer's SRI tags point at. They and
+	// the probes carry no session, so a CDN can cache the assets.
 	static := middleware.ConfigureStaticAssets(a.devMode)
 	r.PathPrefix("/static/").Handler(static(http.FileServerFS(assets)))
 
@@ -282,28 +264,50 @@ func (a *app) router() http.Handler {
 		"sessions": func(context.Context) error { return nil }, // demo check
 	})).Methods(http.MethodGet)
 
-	r.HandleFunc("/", a.handleHome).Methods(http.MethodGet)
-	r.HandleFunc("/submit", a.handleSubmit).Methods(http.MethodPost)
-	r.HandleFunc("/api/health", a.handleHealth).Methods(http.MethodGet)
+	// Every other route gets a session.
+	pages := r.NewRoute().Subrouter()
+	pages.Use(middleware.RequireSession(a.store, nil, a.renderer))
+	// Expire sessions idle for more than 30 minutes: discard the stale session
+	// (logging out any idle user) and send the visitor back to the home page,
+	// which issues a fresh session.
+	pages.Use(middleware.CheckSessionIdleNoAuth(30*time.Minute, func(w http.ResponseWriter, r *http.Request) {
+		resetSession(r)
+		response.SeeOther(w, r, "/")
+	}))
+	pages.Use(middleware.HandleCSRF(a.renderer))
+	pages.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
+		ServerName:     "go-bananas",
+		ServerEndpoint: a.serverEndpoint,
+		AllowedHosts:   a.allowedHosts,
+		BuildID:        a.buildID,
+		DevMode:        a.devMode,
+	}))
+	pages.Use(middleware.InjectCurrentPath())
+	pages.Use(middleware.ProcessLocale(a.locales))
+	pages.Use(a.injectPrincipal)
+
+	pages.HandleFunc("/", a.handleHome).Methods(http.MethodGet)
+	pages.HandleFunc("/submit", a.handleSubmit).Methods(http.MethodPost)
+	pages.HandleFunc("/api/health", a.handleHealth).Methods(http.MethodGet)
 	// Logout changes state, so it is a CSRF-protected POST: a GET link would let
 	// any site sign the user out.
-	r.HandleFunc("/logout", a.handleLogout).Methods(http.MethodPost)
+	pages.HandleFunc("/logout", a.handleLogout).Methods(http.MethodPost)
 
 	if a.oidc != nil {
-		r.HandleFunc("/login", a.oidc.Login).Methods(http.MethodGet)
-		r.HandleFunc("/auth/callback", a.oidc.Callback).Methods(http.MethodGet)
+		pages.HandleFunc("/login", a.oidc.Login).Methods(http.MethodGet)
+		pages.HandleFunc("/auth/callback", a.oidc.Callback).Methods(http.MethodGet)
 	} else {
-		r.HandleFunc("/login", a.handleLoginUnavailable).Methods(http.MethodGet)
+		pages.HandleFunc("/login", a.handleLoginUnavailable).Methods(http.MethodGet)
 	}
 
 	// In development, allow a password-less login so the protected route can be
 	// exercised without a live identity provider.
 	if a.devMode {
-		r.HandleFunc("/dev/login", a.handleDevLogin).Methods(http.MethodPost)
+		pages.HandleFunc("/dev/login", a.handleDevLogin).Methods(http.MethodPost)
 	}
 
 	// Protected route, gated by the pluggable Authenticator seam.
-	me := r.NewRoute().Subrouter()
+	me := pages.NewRoute().Subrouter()
 	me.Use(middleware.RequireAuthenticated(SessionAuthenticator{}, a.renderer))
 	me.HandleFunc("/me", a.handleMe).Methods(http.MethodGet)
 
@@ -311,7 +315,7 @@ func (a *app) router() http.Handler {
 	// answers "who is this?", requireAdmin answers "may they do this?". An
 	// anonymous request to /admin is a 401 (no credentials); a signed-in
 	// non-admin is a 403 (authenticated, but not permitted).
-	admin := r.NewRoute().Subrouter()
+	admin := pages.NewRoute().Subrouter()
 	admin.Use(middleware.RequireAuthenticated(SessionAuthenticator{}, a.renderer))
 	admin.Use(a.requireAdmin)
 	admin.HandleFunc("/admin", a.handleAdmin).Methods(http.MethodGet)
