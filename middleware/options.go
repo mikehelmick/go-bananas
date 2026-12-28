@@ -14,7 +14,11 @@
 
 package middleware
 
-import "github.com/unrolled/secure"
+import (
+	"net/http"
+
+	"github.com/unrolled/secure"
+)
 
 // secureConfig holds the settings for [SecureHeaders]. It wraps the
 // unrolled/secure options so that type is not part of this package's API.
@@ -73,6 +77,30 @@ func WithAllowedHosts(hosts ...string) SecureOption {
 	}
 }
 
+// WithCrossOriginOpenerPolicy sets the Cross-Origin-Opener-Policy header to
+// policy on every response. "same-origin" stops pages of other origins that
+// open, or are opened by, this app from holding a reference to its window. An
+// empty policy sends no header, which is the default. The value is not checked.
+//
+// "same-origin" also cuts the link between a page and a pop-up that visits
+// another origin, such as a sign-in window at an identity provider.
+func WithCrossOriginOpenerPolicy(policy string) SecureOption {
+	return func(c *secureConfig) {
+		c.opts.CrossOriginOpenerPolicy = policy
+	}
+}
+
+// WithPermissionsPolicy sets the Permissions-Policy header to policy on every
+// response. Use it to turn off browser features the app does not need, for
+// example "camera=(), geolocation=(), microphone=()". An empty policy sends no
+// header, which is the default. The value is not checked, and browsers ignore
+// a header they cannot parse.
+func WithPermissionsPolicy(policy string) SecureOption {
+	return func(c *secureConfig) {
+		c.opts.PermissionsPolicy = policy
+	}
+}
+
 // DefaultCSRFMaxBodyBytes is the default request body limit [HandleCSRF]
 // applies when it must read the token from the form (1 MiB).
 const DefaultCSRFMaxBodyBytes int64 = 1 << 20
@@ -80,6 +108,11 @@ const DefaultCSRFMaxBodyBytes int64 = 1 << 20
 // csrfConfig holds the settings for [HandleCSRF].
 type csrfConfig struct {
 	maxBodyBytes int64
+
+	// crossOrigin is nil when the cross-origin check is off. crossOriginNil
+	// records that the caller asked for it with a nil value.
+	crossOrigin    *http.CrossOriginProtection
+	crossOriginNil bool
 }
 
 // CSRFOption customizes [HandleCSRF].
@@ -99,5 +132,32 @@ func WithCSRFMaxBodyBytes(n int64) CSRFOption {
 		if n > 0 {
 			c.maxBodyBytes = n
 		}
+	}
+}
+
+// WithCrossOriginProtection makes [HandleCSRF] also refuse non-safe requests
+// that a browser sent from another origin, as reported by
+// [http.CrossOriginProtection.Check]. It is off by default.
+//
+// The check adds to the token check and does not replace it: a request with
+// neither a Sec-Fetch-Site nor an Origin header passes it, and a request it
+// allows still needs a token. It covers a case the token cannot: a hostile
+// subdomain that plants its own session cookie and the matching token.
+//
+// The check runs before the token check and before the body is read. A refused
+// request gets the same 401 response as one with a bad token; only the log
+// tells them apart. A handler set with SetDenyHandler is therefore never
+// called, and HandleCSRF cannot warn about one, because p does not reveal it.
+//
+// Trusted origins and bypass patterns on p apply to every route behind this
+// HandleCSRF. Behind a proxy that changes the Host header, add the public
+// origin with AddTrustedOrigin; browsers without Sec-Fetch-Site are refused
+// otherwise. Bypass patterns see the method set by [MutateMethod].
+//
+// A nil p leaves the check off and logs a warning at startup.
+func WithCrossOriginProtection(p *http.CrossOriginProtection) CSRFOption {
+	return func(c *csrfConfig) {
+		c.crossOrigin = p
+		c.crossOriginNil = p == nil
 	}
 }

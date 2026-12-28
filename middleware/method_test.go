@@ -273,13 +273,19 @@ const seenMethodHeader = "X-Seen-Method"
 // can be shared across requests.
 func overrideRouter(tb testing.TB, wrap bool, methods ...string) http.Handler {
 	tb.Helper()
+	return overrideRouterCSRF(tb, wrap, nil, methods...)
+}
+
+// overrideRouterCSRF is overrideRouter with options for HandleCSRF.
+func overrideRouterCSRF(tb testing.TB, wrap bool, opts []CSRFOption, methods ...string) http.Handler {
+	tb.Helper()
 	h := testRenderer(tb)
 
 	r := mux.NewRouter()
 	if wrap {
-		r.Use(RequireSession(testStore(), nil, h), HandleCSRF(h))
+		r.Use(RequireSession(testStore(), nil, h), HandleCSRF(h, opts...))
 	} else {
-		r.Use(MutateMethod(), RequireSession(testStore(), nil, h), HandleCSRF(h))
+		r.Use(MutateMethod(), RequireSession(testStore(), nil, h), HandleCSRF(h, opts...))
 	}
 	r.Handle("/token", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok, _ := webctx.TemplateMapFromContext(r.Context())["csrfToken"].(template.HTML)
