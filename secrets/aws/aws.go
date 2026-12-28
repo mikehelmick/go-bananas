@@ -78,6 +78,9 @@ func (sm *SecretsManager) GetSecretValue(ctx context.Context, name string) (stri
 		return "", fmt.Errorf("failed to access secret %v: %w", name, err)
 	}
 
+	if result.SecretString == nil && result.SecretBinary == nil {
+		return "", fmt.Errorf("found secret %v, but it has no value", name)
+	}
 	if v := aws.ToString(result.SecretString); v != "" {
 		return v, nil
 	}
