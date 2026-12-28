@@ -237,6 +237,9 @@ func (v *HashiCorpVault) Encrypt(_ context.Context, id string, plaintext, aad []
 	if err != nil {
 		return nil, fmt.Errorf("unable to encrypt: %w", err)
 	}
+	if result == nil {
+		return nil, fmt.Errorf("encryption returned an empty response")
+	}
 	ciphertext, ok := result.Data["ciphertext"].(string)
 	if !ok {
 		return nil, fmt.Errorf("encryption returned no string ciphertext")
@@ -256,6 +259,9 @@ func (v *HashiCorpVault) Decrypt(_ context.Context, id string, ciphertext, aad [
 	})
 	if err != nil {
 		return nil, fmt.Errorf("unable to decrypt: %w", err)
+	}
+	if result == nil {
+		return nil, fmt.Errorf("decryption returned an empty response")
 	}
 	plaintext, ok := result.Data["plaintext"].(string)
 	if !ok {
