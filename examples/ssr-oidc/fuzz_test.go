@@ -929,6 +929,8 @@ func FuzzOIDCSequence(f *testing.F) {
 		f.Add([]byte{opLogin, 0, opAuthorize, 0, opProviderError, arg, opVisit, 0, opCallback, 0}, []byte{})
 		f.Add([]byte{opLogin, 0, opAuthorize, 0, opUnknownCode, arg, opCallback, 0}, []byte{})
 	}
+	// A callback without a state, in a browser that started no flow.
+	f.Add([]byte{opLogin, 0, opAuthorize, 0, opWrongState | otherBrowser, 0, opWrongState | otherBrowser, 1}, []byte{})
 	// Failures and logout while signed in.
 	f.Add([]byte{opSignIn, 0, opVisit, 0, opSignIn, 0, opVisit, 0, opLogout, 0, opVisit, 0, opReplay, 0}, []byte{0, 0, 1, 0})
 	f.Add([]byte{opSignIn, 0, opLogin, 0, opLogout, 0, opAuthorize, 1, opCallback, 1, opForget, 0, opVisit, 0}, []byte{})
