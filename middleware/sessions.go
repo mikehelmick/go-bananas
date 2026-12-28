@@ -407,9 +407,18 @@ func (w *beforeFirstByteWriter) Write(b []byte) (int, error) {
 	return w.w.Write(b)
 }
 
+// FlushError saves the session before a flush that sends the headers.
+// [http.ResponseController] calls it instead of unwrapping this writer; without
+// it, a handler that flushes before its first write would lose the cookie.
+func (w *beforeFirstByteWriter) FlushError() error {
+	if err := w.before(); err != nil {
+		return err
+	}
+	return http.NewResponseController(w.w).Flush()
+}
+
 // Unwrap exposes the underlying writer so http.ResponseController (and thus
-// optional interfaces like http.Flusher and http.Hijacker) keep working through
-// this wrapper.
+// optional interfaces like http.Hijacker) keep working through this wrapper.
 func (w *beforeFirstByteWriter) Unwrap() http.ResponseWriter {
 	return w.w
 }
