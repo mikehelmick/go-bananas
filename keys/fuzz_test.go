@@ -725,6 +725,16 @@ func FuzzFilesystemMetadata(f *testing.F) {
 			seed(true, metadata, der, false)
 		}
 	}
+	// An ECDSA key that is not a signing key is not listed. Whether NewSigner
+	// opens it is left open here; see above.
+	ecDER, err := x509.MarshalECPrivateKey(fuzzSigner(f, ECDSAP256, 1).(*ecdsa.PrivateKey))
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, metadata := range []string{`{"t":"encryption"}`, `{}`, `null`} {
+		check(f, true, []byte(metadata), ecDER)
+		f.Add(true, []byte(metadata), ecDER)
+	}
 	p384, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), bytes.Repeat([]byte{1}, 48))
 	if err != nil {
 		f.Fatal(err)
