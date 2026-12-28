@@ -25,6 +25,37 @@ import (
 	"testing"
 )
 
+func FuzzEnvelope(f *testing.F) {
+	valid, err := sealEnvelope(make([]byte, 12), make([]byte, 16), []byte("ciphertext"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add([]byte(nil))
+	f.Add([]byte("GBAZ\x01"))
+	f.Add(valid)
+	f.Add(valid[:33])
+	f.Add(valid[:32])
+	f.Add(append([]byte("GBAZ\x02"), valid[5:]...))
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		wellFormed := len(b) >= 33 && string(b[:5]) == "GBAZ\x01"
+		iv, tag, ct, err := openEnvelope(b)
+		if (err == nil) != wellFormed {
+			t.Fatalf("openEnvelope(%x) = %v, well-formed %t", b, err, wellFormed)
+		}
+		if err != nil {
+			return
+		}
+		got, err := sealEnvelope(iv, tag, ct)
+		if err != nil {
+			t.Fatalf("sealEnvelope: %v", err)
+		}
+		if !bytes.Equal(got, b) {
+			t.Fatalf("resealed %x as %x", b, got)
+		}
+	})
+}
+
 func FuzzConvert1363ToASN1(f *testing.F) {
 	f.Add([]byte(nil))
 	f.Add([]byte{1})

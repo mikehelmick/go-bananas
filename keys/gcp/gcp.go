@@ -46,8 +46,10 @@ func init() {
 }
 
 var (
-	_ keys.KeyManager        = (*GoogleCloudKMS)(nil)
-	_ keys.SigningKeyManager = (*GoogleCloudKMS)(nil)
+	_ keys.AADBinder                  = (*GoogleCloudKMS)(nil)
+	_ keys.KeyManager                 = (*GoogleCloudKMS)(nil)
+	_ keys.SigningKeyAlgorithmCreator = (*GoogleCloudKMS)(nil)
+	_ keys.SigningKeyManager          = (*GoogleCloudKMS)(nil)
 )
 
 // GoogleCloudKMS is a [github.com/mikehelmick/go-bananas/keys.KeyManager] backed
@@ -90,9 +92,32 @@ func NewGoogleCloudKMS(ctx context.Context, cfg *keys.Config) (keys.KeyManager, 
 	return &GoogleCloudKMS{client: client, useHSM: cfg.CreateHSMKeys}, nil
 }
 
-// NewSigner returns a signer for the named Cloud KMS key.
+// NewSigner returns a signer for the named Cloud KMS key version.
+//
+// An ML-DSA key must use one of the PQ_SIGN_ML_DSA_*_EXTERNAL_MU algorithms. Its
+// signer takes the whole message with a zero hash, sends Cloud KMS only a
+// 64-byte value derived from it, and checks each signature before returning it.
+// [github.com/mikehelmick/go-bananas/keys.Sign] works with every signer.
 func (k *GoogleCloudKMS) NewSigner(ctx context.Context, keyID string) (crypto.Signer, error) {
-	return gcpkms.NewSigner(ctx, k.client, keyID)
+	// Cloud KMS needs a public key format for post-quantum keys and only for
+	// those, so no single request suits both. Trying gcpkms first keeps the one
+	// request and the errors that other keys have always had.
+	signer, err := gcpkms.NewSigner(ctx, k.client, keyID)
+	if err == nil {
+		return signer, nil
+	}
+	if !mayBePQC(ctx, keyID, err) {
+		return nil, err
+	}
+	resp, pqcErr := getPQCPublicKey(ctx, k.client, keyID)
+	if pqcErr != nil {
+		return nil, err // Not a post-quantum key: the first error is the real one.
+	}
+	pqcSigner, err := newMLDSASigner(k.client, keyID, resp)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create ML-DSA signer: %w", err)
+	}
+	return pqcSigner, nil
 }
 
 // Encrypt encrypts plaintext with the named key and optional AAD.
@@ -121,9 +146,60 @@ func (k *GoogleCloudKMS) Decrypt(ctx context.Context, keyID string, ciphertext, 
 	return result.Plaintext, nil
 }
 
+// BindsAAD reports that every key checks AAD: Cloud KMS symmetric decryption
+// fails unless it matches.
+func (k *GoogleCloudKMS) BindsAAD(_ context.Context, _ string) (bool, error) {
+	return true, nil
+}
+
 // CreateSigningKey creates an asymmetric-signing crypto key. If it already
 // exists, its resource name is returned.
 func (k *GoogleCloudKMS) CreateSigningKey(ctx context.Context, parent, name string) (string, error) {
+	id, _, err := k.createSigningKey(ctx, parent, name, kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256)
+	return id, err
+}
+
+// CreateSigningKeyWithAlgorithm creates an asymmetric-signing crypto key that
+// uses alg. If it already exists with the same algorithm, its resource name is
+// returned; checking that needs the cloudkms.cryptoKeys.get permission.
+//
+// Cloud KMS has ML-DSA keys only at the SOFTWARE protection level. With
+// [github.com/mikehelmick/go-bananas/keys.Config.CreateHSMKeys] set, which is
+// the default, ML-DSA algorithms return
+// [github.com/mikehelmick/go-bananas/keys.ErrProtectionLevelUnavailable]. So does
+// an existing key of any algorithm that is not an HSM key, including one held by
+// an external key manager.
+func (k *GoogleCloudKMS) CreateSigningKeyWithAlgorithm(ctx context.Context, parent, name string, alg keys.Algorithm) (string, error) {
+	want, err := kmsAlgorithm(alg)
+	if err != nil {
+		return "", err
+	}
+	if k.useHSM && alg != keys.ECDSAP256 {
+		return "", fmt.Errorf("%w: Cloud KMS has no HSM keys for %s, set CreateHSMKeys to false to use software keys", keys.ErrProtectionLevelUnavailable, alg)
+	}
+
+	id, existed, err := k.createSigningKey(ctx, parent, name, want)
+	if err != nil || !existed {
+		return id, err
+	}
+
+	key, err := k.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{Name: id})
+	if err != nil {
+		return "", fmt.Errorf("failed to check the algorithm of the existing key: %w", err)
+	}
+	if got := key.GetVersionTemplate().GetAlgorithm(); key.GetPurpose() != kmspb.CryptoKey_ASYMMETRIC_SIGN || got != want {
+		return "", fmt.Errorf("key already exists with purpose %s and algorithm %s, not %s", key.GetPurpose(), got, want)
+	}
+	if level := key.GetVersionTemplate().GetProtectionLevel(); k.useHSM &&
+		level != kmspb.ProtectionLevel_HSM && level != kmspb.ProtectionLevel_HSM_SINGLE_TENANT {
+		return "", fmt.Errorf("%w: key already exists with protection level %s, not HSM", keys.ErrProtectionLevelUnavailable, level)
+	}
+	return id, nil
+}
+
+// createSigningKey creates a signing key and returns its resource name, and
+// whether it already existed.
+func (k *GoogleCloudKMS) createSigningKey(ctx context.Context, parent, name string, alg kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm) (id string, existed bool, err error) {
 	result, err := k.client.CreateCryptoKey(ctx, &kmspb.CreateCryptoKeyRequest{
 		Parent:      parent,
 		CryptoKeyId: name,
@@ -131,17 +207,17 @@ func (k *GoogleCloudKMS) CreateSigningKey(ctx context.Context, parent, name stri
 			Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
 				ProtectionLevel: k.protectionLevel(),
-				Algorithm:       kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256,
+				Algorithm:       alg,
 			},
 		},
 	})
 	if err != nil {
 		if grpcstatus.Code(err) == grpccodes.AlreadyExists {
-			return fmt.Sprintf("%s/cryptoKeys/%s", parent, name), nil
+			return fmt.Sprintf("%s/cryptoKeys/%s", parent, name), true, nil
 		}
-		return "", fmt.Errorf("failed to create signing key: %w", err)
+		return "", false, fmt.Errorf("failed to create signing key: %w", err)
 	}
-	return result.Name, nil
+	return result.Name, false, nil
 }
 
 // SigningKeyVersions lists the enabled signing-key versions for the parent.

@@ -39,7 +39,10 @@ func init() {
 	keys.RegisterManager("AWS_KMS", NewKMS)
 }
 
-var _ keys.KeyManager = (*KMS)(nil)
+var (
+	_ keys.AADBinder  = (*KMS)(nil)
+	_ keys.KeyManager = (*KMS)(nil)
+)
 
 // KMS is a [github.com/mikehelmick/go-bananas/keys.KeyManager] backed by AWS
 // KMS.
@@ -57,9 +60,39 @@ func NewKMS(ctx context.Context, _ *keys.Config) (keys.KeyManager, error) {
 	return &KMS{client: kms.NewFromConfig(cfg)}, nil
 }
 
-// NewSigner returns a signer for the given KMS key.
+// NewSigner returns a signer for the given KMS key. It needs the
+// kms:GetPublicKey permission, and signing needs kms:Sign.
+//
+// For a key whose spec is ML_DSA_44, ML_DSA_65 or ML_DSA_87, the signer signs
+// the whole message, of any size, and accepts only crypto.Hash(0);
+// [keys.Sign] does this for every key. The message is not sent to KMS. The
+// signer stays on the key that keyID named when it was opened, even if keyID is
+// an alias that later moves. Create these keys in AWS: this package does not.
+//
+// Signing does not use ctx. To set a context for one signature, pass
+// [awskms.SignerOpts] to Sign.
 func (s *KMS) NewSigner(ctx context.Context, keyID string) (crypto.Signer, error) {
-	return awskms.NewSigner(ctx, s.client, keyID)
+	key, err := s.client.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: &keyID})
+	if err == nil {
+		if params, ok := mldsaKeySpecs[key.KeySpec]; ok {
+			return newMLDSASigner(s.client, key, params)
+		}
+	}
+	// awskms handles every other key, and a failed request, as it always has.
+	return awskms.NewSigner(ctx, &fetchedKeyClient{Client: s.client, key: key, err: err}, keyID)
+}
+
+// fetchedKeyClient is a KMS client that answers GetPublicKey with a result
+// already received, so that awskms does not request it a second time.
+type fetchedKeyClient struct {
+	*kms.Client
+	key *kms.GetPublicKeyOutput
+	err error
+}
+
+// GetPublicKey returns the result already received.
+func (c *fetchedKeyClient) GetPublicKey(context.Context, *kms.GetPublicKeyInput, ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+	return c.key, c.err
 }
 
 // Encrypt encrypts plaintext with the named key, binding the AAD via the KMS
@@ -91,4 +124,10 @@ func (s *KMS) Decrypt(ctx context.Context, keyID string, ciphertext, aad []byte)
 		return nil, fmt.Errorf("failed to decrypt: %w", err)
 	}
 	return output.Plaintext, nil
+}
+
+// BindsAAD reports that every key checks AAD: it is sent as the KMS encryption
+// context, which must match to decrypt.
+func (s *KMS) BindsAAD(_ context.Context, _ string) (bool, error) {
+	return true, nil
 }

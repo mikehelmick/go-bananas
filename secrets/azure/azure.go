@@ -29,7 +29,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Azure/azure-sdk-for-go/profiles/latest/keyvault/keyvault"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/mikehelmick/go-bananas/internal/azureauth"
 	"github.com/mikehelmick/go-bananas/secrets"
 )
@@ -43,20 +44,25 @@ var _ secrets.SecretManager = (*KeyVault)(nil)
 // KeyVault is a [github.com/mikehelmick/go-bananas/secrets.SecretManager]
 // backed by Azure Key Vault.
 type KeyVault struct {
-	client *keyvault.BaseClient
+	clients *azureauth.VaultClients[azsecrets.Client]
 }
 
 // NewKeyVault creates a new Key Vault secret manager authorized from the
 // environment.
 func NewKeyVault(_ context.Context, _ *secrets.Config) (secrets.SecretManager, error) {
-	authorizer, err := azureauth.GetKeyVaultAuthorizer()
+	cred, err := azureauth.Credential()
 	if err != nil {
 		return nil, fmt.Errorf("secrets.NewKeyVault: auth: %w", err)
 	}
+	return newKeyVault(cred, nil), nil
+}
 
-	client := keyvault.New()
-	client.Authorizer = authorizer
-	return &KeyVault{client: &client}, nil
+func newKeyVault(cred azcore.TokenCredential, opts *azsecrets.ClientOptions) *KeyVault {
+	return &KeyVault{
+		clients: azureauth.NewVaultClients(func(vaultURL string) (*azsecrets.Client, error) {
+			return azsecrets.NewClient(vaultURL, cred, opts)
+		}),
+	}
 }
 
 // GetSecretValue reads a secret named "VAULT_NAME/SECRET_NAME/SECRET_VERSION"
@@ -78,9 +84,13 @@ func (kv *KeyVault) GetSecretValue(ctx context.Context, name string) (string, er
 	if err != nil {
 		return "", err
 	}
-	result, err := kv.client.GetSecret(ctx, vaultURL, secretName, version)
+	client, err := kv.clients.Get(vaultURL)
 	if err != nil {
-		return "", fmt.Errorf("failed to access secret %v: %w", name, err)
+		return "", fmt.Errorf("failed to create client for secret %v: %w", name, err)
+	}
+	result, err := client.GetSecret(ctx, secretName, version, nil)
+	if err != nil {
+		return "", azureauth.SafeError(fmt.Sprintf("failed to access secret %v", name), err)
 	}
 	if result.Value == nil {
 		return "", fmt.Errorf("found secret %v, but value was nil", name)

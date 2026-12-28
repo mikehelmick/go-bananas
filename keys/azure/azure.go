@@ -29,22 +29,22 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"encoding/asn1"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/services/keyvault/v7.0/keyvault"
-	"github.com/Azure/go-autorest/autorest"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 	"github.com/mikehelmick/go-bananas/internal/azureauth"
-	"github.com/mikehelmick/go-bananas/internal/util"
 	"github.com/mikehelmick/go-bananas/keys"
 	"github.com/mikehelmick/go-bananas/logging"
 )
@@ -54,23 +54,29 @@ func init() {
 }
 
 var (
-	_ keys.KeyManager = (*KeyVault)(nil)
-	_ crypto.Signer   = (*Signer)(nil)
+	_ keys.KeyManager                 = (*KeyVault)(nil)
+	_ keys.AADBinder                  = (*KeyVault)(nil)
+	_ keys.SigningKeyAlgorithmCreator = (*KeyVault)(nil)
+	_ crypto.Signer                   = (*Signer)(nil)
 )
 
 // KeyVault is a [github.com/mikehelmick/go-bananas/keys.KeyManager] backed
 // by Azure Key Vault.
 type KeyVault struct {
-	client *keyvault.BaseClient
+	clients  *azureauth.VaultClients[azkeys.Client]
+	keyTypes keyTypeCache
+
+	// rsaWarnOnce guards the one-time warning logged when Encrypt uses RSA.
+	rsaWarnOnce sync.Once
 
 	// aadWarnOnce guards the one-time warning logged when Decrypt is given
 	// additional authenticated data.
 	aadWarnOnce sync.Once
 }
 
-// errAADUnsupported is returned by Encrypt when it is given AAD.
+// errAADUnsupported is returned by Encrypt when it is given AAD for an RSA key.
 var errAADUnsupported = errors.New("azure key vault does not support additional authenticated data " +
-	"(API 7.0 with RSA-OAEP-256); pass nil aad")
+	"with RSA keys (RSA-OAEP-256); pass nil aad, or use an AES-256 key with an explicit version")
 
 // keyID is a parsed "VAULT/KEY/VERSION" Key Vault reference. Vault is the
 // vault's base URL.
@@ -99,13 +105,19 @@ func parseKeyID(id string) (*keyID, error) {
 // NewKeyVault creates a new Key Vault key manager authorized from the
 // environment.
 func NewKeyVault(_ context.Context, _ *keys.Config) (keys.KeyManager, error) {
-	authorizer, err := azureauth.GetKeyVaultAuthorizer()
+	cred, err := azureauth.Credential()
 	if err != nil {
 		return nil, fmt.Errorf("keys.NewKeyVault: auth: %w", err)
 	}
-	client := keyvault.New()
-	client.Authorizer = authorizer
-	return &KeyVault{client: &client}, nil
+	return newKeyVault(cred, azkeys.ClientOptions{}), nil
+}
+
+func newKeyVault(cred azcore.TokenCredential, opts azkeys.ClientOptions) *KeyVault {
+	return &KeyVault{
+		clients: azureauth.NewVaultClients(func(vaultURL string) (*azkeys.Client, error) {
+			return azkeys.NewClient(vaultURL, cred, &opts)
+		}),
+	}
 }
 
 var _ keys.SigningKeyVersion = (*signingKeyVersion)(nil)
@@ -138,35 +150,36 @@ func (v *KeyVault) SigningKeyVersions(ctx context.Context, parent string) ([]key
 	}
 	keyName := parts[1]
 
-	// 25 is the largest page size the Key Vault API accepts; the iterator
-	// follows nextLink for the rest.
-	maxResults := int32(25)
-	resp, err := v.client.GetKeyVersionsComplete(ctx, vaultID, keyName, &maxResults)
+	client, err := v.clients.Get(vaultID)
 	if err != nil {
 		return nil, err
 	}
 
 	var versions []*signingKeyVersion
-	for resp.NotDone() {
-		key := resp.Value()
-		if key.Kid == nil {
-			return nil, fmt.Errorf("key version without kid in %v", parent)
+	pager := client.NewListKeyPropertiesVersionsPager(keyName, nil)
+	for pager.More() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return nil, azureauth.SafeError("failed to list", err)
 		}
-		attrs := key.Attributes
-		// Disabled versions cannot sign, so they are not listed.
-		if attrs == nil || attrs.Enabled == nil || *attrs.Enabled {
+		for _, key := range page.Value {
+			if key == nil || key.KID == nil {
+				return nil, fmt.Errorf("key version without kid in %v", parent)
+			}
+			attrs := key.Attributes
+			// Disabled versions cannot sign, so they are not listed.
+			if attrs != nil && attrs.Enabled != nil && !*attrs.Enabled {
+				continue
+			}
 			var createdAt time.Time
 			if attrs != nil && attrs.Created != nil {
-				createdAt = time.Time(*attrs.Created)
+				createdAt = *attrs.Created
 			}
 			versions = append(versions, &signingKeyVersion{
 				kv:        v,
-				kid:       fmt.Sprintf("%s/%s/%s", parts[0], keyName, path.Base(*key.Kid)),
+				kid:       fmt.Sprintf("%s/%s/%s", parts[0], keyName, path.Base(string(*key.KID))),
 				createdAt: createdAt,
 			})
-		}
-		if err := resp.NextWithContext(ctx); err != nil {
-			return nil, fmt.Errorf("failed to list: %w", err)
 		}
 	}
 
@@ -198,19 +211,57 @@ func (v *KeyVault) CreateSigningKey(ctx context.Context, parent, name string) (s
 	if err != nil {
 		return "", err
 	}
-	if _, err := v.client.GetKey(ctx, vaultID, name, ""); err != nil {
-		var aerr autorest.DetailedError
-		if errors.As(err, &aerr) {
-			if code, ok := aerr.StatusCode.(int); ok && code == http.StatusNotFound {
-				// The key does not exist yet; create it. (There is no compare-and-swap
-				// in the Key Vault API, so a concurrent create could race here.)
-				return v.CreateKeyVersion(ctx, fmt.Sprintf("%s/%s", parent, name))
-			}
-		}
+	client, err := v.clients.Get(vaultID)
+	if err != nil {
 		return "", err
+	}
+	if _, err := client.GetKey(ctx, name, "", nil); err != nil {
+		if vaultStatus(err, vaultID, http.StatusNotFound) {
+			// The key does not exist yet; create it. (There is no compare-and-swap
+			// in the Key Vault API, so a concurrent create could race here.)
+			return v.CreateKeyVersion(ctx, fmt.Sprintf("%s/%s", parent, name))
+		}
+		return "", azureauth.SafeError(fmt.Sprintf("failed to get key %v", name), err)
 	}
 	return fmt.Sprintf("%s/%s", parent, name), nil
 }
+
+// CreateSigningKeyWithAlgorithm is CreateSigningKey for [keys.ECDSAP256], the
+// only algorithm Key Vault can sign with here. Others, including ML-DSA, return
+// [keys.ErrUnsupportedAlgorithm]. It is an error if the key already exists with
+// another type or curve. Unlike CreateSigningKey, it always returns the id
+// without a version, "VAULT/KEY".
+func (v *KeyVault) CreateSigningKeyWithAlgorithm(ctx context.Context, parent, name string, alg keys.Algorithm) (string, error) {
+	if alg != keys.ECDSAP256 {
+		return "", fmt.Errorf("%w: azure key vault cannot use %q", keys.ErrUnsupportedAlgorithm, alg)
+	}
+	vaultID, err := azureauth.VaultURL(parent)
+	if err != nil {
+		return "", err
+	}
+	client, err := v.clients.Get(vaultID)
+	if err != nil {
+		return "", err
+	}
+	id := fmt.Sprintf("%s/%s", parent, name)
+	resp, err := client.GetKey(ctx, name, "", nil)
+	if vaultStatus(err, vaultID, http.StatusNotFound) {
+		if _, err := v.CreateKeyVersion(ctx, id); err != nil {
+			return "", err
+		}
+		return id, nil
+	}
+	if err != nil {
+		return "", azureauth.SafeError(fmt.Sprintf("failed to get key %v", name), err)
+	}
+	if resp.Key == nil || deref(resp.Key.Kty) != azkeys.KeyTypeEC || deref(resp.Key.Crv) != azkeys.CurveNameP256 {
+		return "", fmt.Errorf("key %v already exists but is not a P-256 signing key", name)
+	}
+	return id, nil
+}
+
+// keyNameRe matches the names Key Vault accepts for a new key.
+var keyNameRe = regexp.MustCompile(`^[0-9a-zA-Z-]+$`)
 
 // CreateKeyVersion creates a new EC P-256 version of the parent "VAULT/KEY".
 func (v *KeyVault) CreateKeyVersion(ctx context.Context, parent string) (string, error) {
@@ -224,21 +275,26 @@ func (v *KeyVault) CreateKeyVersion(ctx context.Context, parent string) (string,
 	}
 	keyName := parts[1]
 
-	resp, err := v.client.CreateKey(ctx, vaultID, keyName, keyvault.KeyCreateParameters{
-		Kty:   keyvault.EC,
-		Curve: keyvault.P256,
-		KeyOps: &[]keyvault.JSONWebKeyOperation{
-			keyvault.Sign,
-			keyvault.Verify,
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to create signing key: %w", err)
+	if !keyNameRe.MatchString(keyName) {
+		return "", fmt.Errorf("invalid key name %q: must be letters, digits or dashes", keyName)
 	}
-	if resp.Key == nil || resp.Key.Kid == nil {
+
+	client, err := v.clients.Get(vaultID)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.CreateKey(ctx, keyName, azkeys.CreateKeyParameters{
+		Kty:    to.Ptr(azkeys.KeyTypeEC),
+		Curve:  to.Ptr(azkeys.CurveNameP256),
+		KeyOps: to.SliceOfPtrs(azkeys.KeyOperationSign, azkeys.KeyOperationVerify),
+	}, nil)
+	if err != nil {
+		return "", azureauth.SafeError("failed to create signing key", err)
+	}
+	if resp.Key == nil || resp.Key.KID == nil {
 		return "", fmt.Errorf("bad response")
 	}
-	return fmt.Sprintf("%s/%s", parent, path.Base(*resp.Key.Kid)), nil
+	return fmt.Sprintf("%s/%s", parent, path.Base(string(*resp.Key.KID))), nil
 }
 
 // DestroyKeyVersion is unsupported on Key Vault.
@@ -246,64 +302,174 @@ func (v *KeyVault) DestroyKeyVersion(_ context.Context, _ string) error {
 	return fmt.Errorf("keyvault does not support destroying a key version")
 }
 
-// Encrypt encrypts plaintext with the named key using RSA-OAEP-256. Key Vault
-// API 7.0 with RSA-OAEP-256 has no additional authenticated data, so Encrypt
-// returns an error when aad is non-empty rather than silently dropping it.
+// Encrypt encrypts plaintext with the key "VAULT/KEY/VERSION", using an
+// algorithm chosen by the key's type.
+//
+// AES-256 keys (oct and oct-HSM) use AES-256-GCM, which authenticates aad. They
+// need a version in the key ID and the get permission on keys. Key Vault limits
+// plaintext and aad together to 4091 bytes.
+//
+// RSA keys use RSA-OAEP-256, which is not quantum-safe; the first use logs a
+// warning. It has no additional authenticated data, so Encrypt returns an error
+// when aad is non-empty rather than silently dropping it. A key ID without a
+// version always takes this path.
+//
+// Key Vault cannot encrypt an empty plaintext, so that is an error.
 func (v *KeyVault) Encrypt(ctx context.Context, keyID string, plaintext, aad []byte) ([]byte, error) {
-	if len(aad) > 0 {
-		return nil, errAADUnsupported
-	}
 	k, err := parseKeyID(keyID)
 	if err != nil {
 		return nil, err
 	}
-	value := base64.URLEncoding.EncodeToString(plaintext)
-	res, err := v.client.Encrypt(ctx, k.Vault, k.Key, k.Version, keyvault.KeyOperationsParameters{
-		Algorithm: keyvault.RSAOAEP256,
-		Value:     &value,
-	})
+	if len(plaintext) == 0 {
+		return nil, errors.New("azure key vault cannot encrypt an empty plaintext")
+	}
+	kd, err := v.keyType(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if kd == kindAES {
+		return v.encryptAES(ctx, k, plaintext, aad)
+	}
+	if len(aad) > 0 {
+		if kd == kindUnknown {
+			return nil, errKeyTypeDenied
+		}
+		return nil, errAADUnsupported
+	}
+	return v.encryptRSA(ctx, k, plaintext)
+}
+
+func (v *KeyVault) encryptAES(ctx context.Context, k *keyID, plaintext, aad []byte) ([]byte, error) {
+	if n := len(plaintext) + len(aad); n > maxAESInput {
+		return nil, fmt.Errorf("plaintext and aad are %d bytes together, but azure key vault accepts at most %d", n, maxAESInput)
+	}
+	client, err := v.clients.Get(k.Vault)
+	if err != nil {
+		return nil, err
+	}
+	// Key Vault generates the IV.
+	res, err := client.Encrypt(ctx, k.Key, k.Version, azkeys.KeyOperationParameters{
+		Algorithm:                   to.Ptr(azkeys.EncryptionAlgorithmA256GCM),
+		Value:                       plaintext,
+		AdditionalAuthenticatedData: envelopeAAD(aad),
+	}, nil)
+	if err != nil {
+		return nil, azureauth.SafeError("unable to encrypt", err)
+	}
+	// GCM keeps the length, so this also catches a missing value.
+	if len(res.Result) != len(plaintext) {
+		return nil, errors.New("unable to encrypt: response has the wrong length")
+	}
+	b, err := sealEnvelope(res.IV, res.AuthenticationTag, res.Result)
 	if err != nil {
 		return nil, fmt.Errorf("unable to encrypt: %w", err)
 	}
-	resBytes, err := base64.RawURLEncoding.DecodeString(*res.Result)
-	if err != nil {
-		return nil, fmt.Errorf("unable to decode encrypted data: %w", err)
-	}
-	return resBytes, nil
+	return b, nil
 }
 
-// Decrypt decrypts ciphertext with the named key using RSA-OAEP-256. Key Vault
-// API 7.0 with RSA-OAEP-256 has no additional authenticated data, so aad was
-// never bound to the ciphertext. To keep data encrypted by earlier versions
-// (which ignored aad) readable, a non-empty aad is ignored and a warning is
-// logged once per KeyVault.
+func (v *KeyVault) encryptRSA(ctx context.Context, k *keyID, plaintext []byte) ([]byte, error) {
+	client, err := v.clients.Get(k.Vault)
+	if err != nil {
+		return nil, err
+	}
+	res, err := client.Encrypt(ctx, k.Key, k.Version, azkeys.KeyOperationParameters{
+		Algorithm: to.Ptr(azkeys.EncryptionAlgorithmRSAOAEP256),
+		Value:     plaintext,
+	}, nil)
+	if err != nil {
+		return nil, azureauth.SafeError("unable to encrypt", err)
+	}
+	if res.Result == nil {
+		return nil, errors.New("unable to encrypt: response has no value")
+	}
+	v.warnRSAOnce(ctx)
+	return res.Result, nil
+}
+
+// Decrypt decrypts ciphertext with the key "VAULT/KEY/VERSION", using the
+// algorithm Encrypt uses for the key's type.
+//
+// For AES-256 keys, ciphertext must come from Encrypt with an AES key, and aad
+// must be the same as at encryption.
+//
+// RSA-OAEP-256 has no additional authenticated data, so aad was never bound to
+// the ciphertext. To keep data encrypted by earlier versions
+// (which ignored aad) readable, a non-empty aad is ignored for RSA keys and a
+// warning is logged once per KeyVault. Use BindsAAD to find out if a key checks
+// aad.
 func (v *KeyVault) Decrypt(ctx context.Context, keyID string, ciphertext, aad []byte) ([]byte, error) {
 	k, err := parseKeyID(keyID)
 	if err != nil {
 		return nil, err
 	}
+	kd, err := v.keyType(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if kd == kindAES {
+		return v.decryptAES(ctx, k, ciphertext, aad)
+	}
 	if len(aad) > 0 {
 		v.warnAADOnce(ctx)
 	}
-	value := base64.URLEncoding.EncodeToString(ciphertext)
-	res, err := v.client.Decrypt(ctx, k.Vault, k.Key, k.Version, keyvault.KeyOperationsParameters{
-		Algorithm: keyvault.RSAOAEP256,
-		Value:     &value,
-	})
+	return v.decryptRSA(ctx, k, ciphertext)
+}
+
+func (v *KeyVault) decryptAES(ctx context.Context, k *keyID, ciphertext, aad []byte) ([]byte, error) {
+	iv, tag, ct, err := openEnvelope(ciphertext)
 	if err != nil {
 		return nil, fmt.Errorf("unable to decrypt: %w", err)
 	}
-	plaintext, err := base64.RawURLEncoding.DecodeString(*res.Result)
+	client, err := v.clients.Get(k.Vault)
 	if err != nil {
-		return nil, fmt.Errorf("unable to decode decrypted data: %w", err)
+		return nil, err
 	}
-	return plaintext, nil
+	res, err := client.Decrypt(ctx, k.Key, k.Version, azkeys.KeyOperationParameters{
+		Algorithm:                   to.Ptr(azkeys.EncryptionAlgorithmA256GCM),
+		Value:                       ct,
+		IV:                          iv,
+		AuthenticationTag:           tag,
+		AdditionalAuthenticatedData: envelopeAAD(aad),
+	}, nil)
+	if err != nil {
+		return nil, azureauth.SafeError("unable to decrypt", err)
+	}
+	if len(res.Result) != len(ct) {
+		return nil, errors.New("unable to decrypt: response has the wrong length")
+	}
+	return res.Result, nil
+}
+
+func (v *KeyVault) decryptRSA(ctx context.Context, k *keyID, ciphertext []byte) ([]byte, error) {
+	client, err := v.clients.Get(k.Vault)
+	if err != nil {
+		return nil, err
+	}
+	res, err := client.Decrypt(ctx, k.Key, k.Version, azkeys.KeyOperationParameters{
+		Algorithm: to.Ptr(azkeys.EncryptionAlgorithmRSAOAEP256),
+		Value:     ciphertext,
+	}, nil)
+	if err != nil {
+		return nil, azureauth.SafeError("unable to decrypt", err)
+	}
+	if res.Result == nil {
+		return nil, errors.New("unable to decrypt: response has no value")
+	}
+	return res.Result, nil
+}
+
+// warnRSAOnce logs, once per KeyVault, that Encrypt used RSA.
+func (v *KeyVault) warnRSAOnce(ctx context.Context) {
+	v.rsaWarnOnce.Do(func() {
+		logging.FromContext(ctx).Warn("azure key vault: encrypting with an RSA key is deprecated because it is " +
+			"not quantum-safe; use an AES-256 key (oct-HSM) with an explicit version")
+	})
 }
 
 // warnAADOnce logs, once per KeyVault, that Decrypt ignored its aad.
 func (v *KeyVault) warnAADOnce(ctx context.Context) {
 	v.aadWarnOnce.Do(func() {
-		logging.FromContext(ctx).Warn("azure key vault does not support additional authenticated data; " +
+		logging.FromContext(ctx).Warn("azure key vault does not support additional authenticated data with RSA keys; " +
 			"aad passed to Decrypt is ignored (it was never bound to the ciphertext)")
 	})
 }
@@ -314,25 +480,26 @@ func (v *KeyVault) NewSigner(ctx context.Context, keyID string) (crypto.Signer, 
 	if err != nil {
 		return nil, err
 	}
-	return NewSigner(ctx, v.client, k.Vault, k.Key, k.Version)
+	client, err := v.clients.Get(k.Vault)
+	if err != nil {
+		return nil, err
+	}
+	return NewSigner(ctx, client, k.Key, k.Version)
 }
 
 // Signer is a [crypto.Signer] backed by an Azure Key Vault EC key.
 type Signer struct {
-	client    *keyvault.BaseClient
-	vault     string
+	client    *azkeys.Client
 	key       string
 	version   string
 	publicKey *ecdsa.PublicKey
 }
 
-// NewSigner creates a signer for the Key Vault key, fetching its public key.
-func NewSigner(ctx context.Context, client *keyvault.BaseClient, vault, key, version string) (*Signer, error) {
+// NewSigner creates a signer for a key in the client's vault, fetching its
+// public key.
+func NewSigner(ctx context.Context, client *azkeys.Client, key, version string) (*Signer, error) {
 	if client == nil {
 		return nil, fmt.Errorf("missing client")
-	}
-	if vault == "" {
-		return nil, fmt.Errorf("missing vault")
 	}
 	if key == "" {
 		return nil, fmt.Errorf("missing key")
@@ -341,7 +508,7 @@ func NewSigner(ctx context.Context, client *keyvault.BaseClient, vault, key, ver
 		return nil, fmt.Errorf("missing version")
 	}
 
-	s := &Signer{client: client, vault: vault, key: key, version: version}
+	s := &Signer{client: client, key: key, version: version}
 	publicKey, err := s.getPublicKey(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get public key: %w", err)
@@ -359,24 +526,18 @@ func (s *Signer) Public() crypto.PublicKey {
 // ASN.1 so it interoperates with the rest of the framework.
 func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
 	ctx := context.Background()
-	b64Digest := base64.RawURLEncoding.EncodeToString(digest)
-
-	result, err := s.client.Sign(ctx, s.vault, s.key, s.version, keyvault.KeySignParameters{
-		Algorithm: keyvault.ES256,
-		Value:     &b64Digest,
-	})
+	result, err := s.client.Sign(ctx, s.key, s.version, azkeys.SignParameters{
+		Algorithm: to.Ptr(azkeys.SignatureAlgorithmES256),
+		Value:     digest,
+	}, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to sign: %w", err)
+		return nil, azureauth.SafeError("failed to sign", err)
 	}
 	if result.Result == nil {
 		return nil, fmt.Errorf("signature is nil")
 	}
 
-	b, err := util.Base64Decode(*result.Result)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode signature: %w", err)
-	}
-	b, err = convert1363ToASN1(b)
+	b, err := convert1363ToASN1(result.Result)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to asn1: %w", err)
 	}
@@ -384,38 +545,38 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, 
 }
 
 func (s *Signer) getPublicKey(ctx context.Context) (*ecdsa.PublicKey, error) {
-	bundle, err := s.client.GetKey(ctx, s.vault, s.key, s.version)
+	bundle, err := s.client.GetKey(ctx, s.key, s.version, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get key %v from %v: %w", s.key, s.vault, err)
+		return nil, azureauth.SafeError(fmt.Sprintf("failed to get key %v", s.key), err)
 	}
 	jsonKey := bundle.Key
 	if jsonKey == nil {
 		return nil, fmt.Errorf("found %v, but it is not a key", s.key)
 	}
-	if jsonKey.Kty != keyvault.EC {
-		return nil, fmt.Errorf("found %v, but type is not EC: %v", s.key, jsonKey.Kty)
+	if kty := deref(jsonKey.Kty); kty != azkeys.KeyTypeEC {
+		return nil, fmt.Errorf("found %v, but type is not EC: %v", s.key, kty)
 	}
-	if jsonKey.Crv != keyvault.P256 {
-		return nil, fmt.Errorf("found %v, but curve is not P256: %v", s.key, jsonKey.Crv)
+	if crv := deref(jsonKey.Crv); crv != azkeys.CurveNameP256 {
+		return nil, fmt.Errorf("found %v, but curve is not P256: %v", s.key, crv)
 	}
 	if jsonKey.X == nil || jsonKey.Y == nil {
 		return nil, fmt.Errorf("found %v, but X or Y is nil", s.key)
 	}
 
-	xRaw, err := util.Base64Decode(*jsonKey.X)
-	if err != nil {
-		return nil, fmt.Errorf("failed to base64-decode X: %w", err)
-	}
-	yRaw, err := util.Base64Decode(*jsonKey.Y)
-	if err != nil {
-		return nil, fmt.Errorf("failed to base64-decode Y: %w", err)
-	}
-
-	publicKey, err := parseP256PublicKey(xRaw, yRaw)
+	publicKey, err := parseP256PublicKey(jsonKey.X, jsonKey.Y)
 	if err != nil {
 		return nil, fmt.Errorf("found %v, but it is not a valid P256 public key: %w", s.key, err)
 	}
 	return publicKey, nil
+}
+
+// deref returns *p, or the zero value when p is nil.
+func deref[T any](p *T) T {
+	if p == nil {
+		var zero T
+		return zero
+	}
+	return *p
 }
 
 // parseP256PublicKey builds a P-256 public key from its big-endian X and Y
