@@ -66,10 +66,11 @@ func (f *fakeVault) Do(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// newFakeKeyVault returns a KeyVault that sends its requests to f.
+// newFakeKeyVault returns a KeyVault that sends its requests to f. It does not
+// retry, which takes seconds.
 func newFakeKeyVault(f *fakeVault) *KeyVault {
 	return newKeyVault(fakeCredential{}, &azsecrets.ClientOptions{
-		ClientOptions: azcore.ClientOptions{Transport: f},
+		ClientOptions: azcore.ClientOptions{Transport: f, Retry: policy.RetryOptions{MaxRetries: -1}},
 	})
 }
 
