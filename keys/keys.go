@@ -44,7 +44,10 @@ import (
 // KeyManager signs and encrypts using keys held in a KMS. Implementations return
 // a [crypto.Signer] for signing operations.
 type KeyManager interface {
-	// NewSigner returns a signer for the given key.
+	// NewSigner returns a signer for the given key. To sign a message, pass the
+	// signer to [Sign] instead of calling its Sign method, which needs a digest or
+	// the whole message depending on the key. Call the method only through code that
+	// takes a [crypto.Signer], such as crypto/x509.
 	NewSigner(ctx context.Context, keyID string) (crypto.Signer, error)
 
 	// Encrypt encrypts plaintext with the named key and optional additional
@@ -74,6 +77,9 @@ type SigningKeyVersion interface {
 	KeyID() string
 	CreatedAt() time.Time
 	DestroyedAt() time.Time
+
+	// Signer returns a signer for this version. To sign a message, pass it to
+	// [Sign]; see [KeyManager].
 	Signer(ctx context.Context) (crypto.Signer, error)
 }
 
