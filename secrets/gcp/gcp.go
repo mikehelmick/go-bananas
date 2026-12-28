@@ -66,6 +66,9 @@ func (sm *GoogleSecretManager) GetSecretValue(ctx context.Context, name string) 
 	if err != nil {
 		return "", fmt.Errorf("failed to access secret %v: %w", name, err)
 	}
+	if result.Payload == nil {
+		return "", fmt.Errorf("found secret %v, but it has no payload", name)
+	}
 	return string(result.Payload.Data), nil
 }
 
