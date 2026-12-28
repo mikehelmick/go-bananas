@@ -62,6 +62,9 @@ func RequireNamedSession(store sessions.Store, name string, splitValues []any, h
 // headers such as CDN-Cache-Control are removed. Serve files that a CDN should
 // cache from a route without this middleware.
 //
+// Change the session before the first write or flush. Later changes may not
+// reach the browser.
+//
 // splitValues names session keys whose values are large enough to warrant their
 // own cookie (browsers cap individual cookies at ~4KB); each listed key is split
 // out into a separate companion cookie on save and rejoined on load. Each
