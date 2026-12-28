@@ -63,10 +63,10 @@ func fakeTransport(do func(*http.Request) (status int, body string)) policy.Tran
 }
 
 // newFakeKeyVault returns a KeyVault that sends its requests to transport, so
-// no network or credentials are needed.
+// no network or credentials are needed. It does not retry, which takes seconds.
 func newFakeKeyVault(transport policy.Transporter) *KeyVault {
 	return newKeyVault(fakeCredential{}, azkeys.ClientOptions{
-		ClientOptions: azcore.ClientOptions{Transport: transport},
+		ClientOptions: azcore.ClientOptions{Transport: transport, Retry: policy.RetryOptions{MaxRetries: -1}},
 	})
 }
 
