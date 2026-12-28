@@ -38,6 +38,7 @@ import (
 
 	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/mikehelmick/go-bananas/internal/util"
+	"github.com/mikehelmick/go-bananas/internal/vaulterr"
 	"github.com/mikehelmick/go-bananas/keys"
 	"github.com/mitchellh/mapstructure"
 )
@@ -132,7 +133,7 @@ func (v *HashiCorpVault) SigningKeyVersions(_ context.Context, parent string) ([
 	pth := fmt.Sprintf("transit/keys/%s", parent)
 	result, err := v.client.Logical().Read(pth)
 	if err != nil {
-		return nil, fmt.Errorf("unable to read key: %w", err)
+		return nil, vaulterr.Wrap("unable to read key", err)
 	}
 	if result == nil || result.Data == nil {
 		return nil, fmt.Errorf("key does not exist")
@@ -149,7 +150,8 @@ func (v *HashiCorpVault) SigningKeyVersions(_ context.Context, parent string) ([
 		return nil, fmt.Errorf("failed to setup decoder: %w", err)
 	}
 	if err := dec.Decode(result.Data); err != nil {
-		return nil, fmt.Errorf("failed to decode result: %w", err)
+		// The decoder's error text includes values from the response.
+		return nil, errors.New("failed to decode result: a key version has an invalid field")
 	}
 
 	versions := make([]keys.SigningKeyVersion, 0, len(response.Versions))
@@ -186,7 +188,7 @@ func (v *HashiCorpVault) CreateSigningKey(_ context.Context, parent, name string
 		"name": name,
 		"type": "ecdsa-p256",
 	}); err != nil {
-		return "", fmt.Errorf("failed to create signing key: %w", err)
+		return "", vaulterr.Wrap("failed to create signing key", err)
 	}
 	return id, nil
 }
@@ -196,7 +198,7 @@ func (v *HashiCorpVault) CreateSigningKey(_ context.Context, parent, name string
 func (v *HashiCorpVault) CreateKeyVersion(ctx context.Context, parent string) (string, error) {
 	pth := fmt.Sprintf("/transit/keys/%s/rotate", parent)
 	if _, err := v.client.Logical().Write(pth, nil); err != nil {
-		return "", fmt.Errorf("failed to rotate signing key: %w", err)
+		return "", vaulterr.Wrap("failed to rotate signing key", err)
 	}
 
 	list, err := v.SigningKeyVersions(ctx, parent)
@@ -236,7 +238,7 @@ func (v *HashiCorpVault) Encrypt(_ context.Context, id string, plaintext, aad []
 		"type":      "aes256-gcm96",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("unable to encrypt: %w", err)
+		return nil, vaulterr.Wrap("unable to encrypt", err)
 	}
 	if result == nil {
 		return nil, fmt.Errorf("encryption returned an empty response")
@@ -262,7 +264,7 @@ func (v *HashiCorpVault) Decrypt(_ context.Context, id string, ciphertext, aad [
 		"context":    base64.StdEncoding.EncodeToString(aad),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("unable to decrypt: %w", err)
+		return nil, vaulterr.Wrap("unable to decrypt", err)
 	}
 	if result == nil {
 		return nil, fmt.Errorf("decryption returned an empty response")
@@ -289,11 +291,7 @@ func (v *HashiCorpVault) BindsAAD(ctx context.Context, id string) (bool, error) 
 	}
 	secret, err := v.client.Logical().ReadWithContext(ctx, fmt.Sprintf("transit/keys/%s", k.Name))
 	if err != nil {
-		// Vault's error text includes the response body, so report the status only.
-		if respErr, ok := errors.AsType[*vaultapi.ResponseError](err); ok {
-			return false, fmt.Errorf("unable to read key: status %d", respErr.StatusCode)
-		}
-		return false, fmt.Errorf("unable to read key: %w", err)
+		return false, vaulterr.Wrap("unable to read key", err)
 	}
 	if secret == nil || secret.Data == nil {
 		return false, fmt.Errorf("key does not exist")
@@ -355,7 +353,7 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, 
 	}
 	secret, err := s.client.Logical().Write(fmt.Sprintf("transit/sign/%s/sha2-256", s.name), req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to sign: %w", err)
+		return nil, vaulterr.Wrap("failed to sign", err)
 	}
 	if secret == nil || secret.Data == nil {
 		return nil, fmt.Errorf("got response for signing, but was nil")
@@ -400,7 +398,7 @@ func (s *Signer) signRequest(digest []byte) (map[string]any, error) {
 func (s *Signer) getPublicKey() (crypto.PublicKey, error) {
 	secret, err := s.client.Logical().Read(fmt.Sprintf("transit/keys/%s", s.name))
 	if err != nil {
-		return nil, fmt.Errorf("failed to get public key for %v: %w", s.name, err)
+		return nil, vaulterr.Wrap(fmt.Sprintf("failed to get public key for %v", s.name), err)
 	}
 	if secret == nil || secret.Data == nil {
 		return nil, fmt.Errorf("found %v, but public key was empty", s.name)
