@@ -32,7 +32,7 @@
 **Files:** modify `.github/workflows/ci.yml`, `.github/workflows/codeql-analysis.yml`.
 
 - [ ] `ci.yml`: remove the `branches` filter from `pull_request`, and group concurrency by `github.event.pull_request.number || github.ref`, so a fork's branch name cannot cancel another run.
-- [ ] `ci.yml`: move the two reviewdog steps, which need `checks: write`, to a job that runs no code from the PR. Never use `pull_request_target`.
+- [ ] `ci.yml`: replace the two reviewdog steps with plain steps that fail, so no job needs `checks: write`. Never use `pull_request_target`.
 - [ ] `codeql-analysis.yml`: run on pull requests and on pushes to `main`.
 - [ ] Record the exact check names from a real PR for the required-checks rule.
 
