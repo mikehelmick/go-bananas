@@ -28,6 +28,11 @@
 4. A caller passing a SHA-256 digest to an ML-DSA signer must get an error (3a to 3d).
 5. A truncated or modified `GBAZ` ciphertext must return an error and never panic (2a).
 
+## Stack order
+
+1a, 1b, 2b, 3a, 3b, 3c, 2a, 3d, 4a, 4b. PRs 2a and 3d wait for live checks (D28,
+D26), so they sit above the PRs that do not.
+
 ## Phase 1: Azure on the new SDK
 
 ### PR 1a: shared credential and `secrets/azure`

@@ -60,11 +60,11 @@ The Azure packages use the old `services/keyvault/v7.0` SDK on the deprecated
 | D14 | Vault ML-DSA is Enterprise only (`type: ml-dsa`); community Vault returns a clear error. Providers without ML-DSA return `keys.ErrUnsupportedAlgorithm`. | two-way |
 | D15 | The Azure credential is the first one configured, in v1.1 order: client secret, client certificate, username/password, then managed identity using `AZURE_CLIENT_ID` when set. Workload identity is used only with `AZURE_USE_WORKLOAD_IDENTITY=true`; combining it with another credential, or an incomplete setup, is an error. A partly configured credential never falls back to managed identity. Developer-tool credentials are never used. | one-way |
 | D16 | The `GBAZ` marker and version are authenticated: the AAD sent to Azure is `"GBAZ" \|\| 0x01 \|\| caller AAD`. | one-way |
-| D17 | `FILESYSTEM` metadata gains `"a"`, the algorithm. Missing means `ECDSA_P256`. Existing files stay SEC 1 DER. A version that does not match its metadata is rejected. | one-way |
-| D18 | ML-DSA on GCP with `CreateHSMKeys` (the default) returns `ErrProtectionLevelUnavailable`; it never falls back to software silently. | two-way |
+| D17 | `FILESYSTEM` metadata gains `"a"`, the algorithm. Missing means `ECDSA_P256`. Existing files stay SEC 1 DER. A version that does not match its metadata is rejected. A key without a metadata file is read as in v1.1. | one-way |
+| D18 | ML-DSA on GCP with `CreateHSMKeys` (the default) returns `ErrProtectionLevelUnavailable`; it never falls back to software silently. An existing key that is not an HSM key gets the same error. | two-way |
 | D19 | Remote ML-DSA signers are pinned to one exact key version, and every signature is verified locally before it is returned. | two-way |
 | D20 | AES keys are supported on Key Vault Premium. Managed HSM uses another host and can be added later. | two-way |
-| D21 | Azure errors carry only the status and error code. Legacy environment values are read directly, never written back to the environment. | two-way |
+| D21 | Azure response errors carry only the status and error code, and network errors lose their URL. Legacy environment values are read directly, never written back to the environment. | two-way |
 | D22 | No new Azure permission for existing apps: if the key-type lookup returns 403, use the RSA path as v1.1 did. Azure rejects RSA-OAEP on an AES key, so this cannot weaken an AES key. AES keys need `get`. A 403 is remembered for 5 minutes. | two-way |
 | D23 | AWS ML-DSA keys are created outside the framework, as AWS signing keys are today. `NewSigner` detects the key spec. | two-way |
 | D24 | `azure.NewSigner` takes `*azkeys.Client` instead of the old SDK's `*keyvault.BaseClient`. | one-way |
@@ -73,6 +73,11 @@ The Azure packages use the old `services/keyvault/v7.0` SDK on the deprecated
 | D27 | The v1.1 variable names stay the supported ones and the `azidentity` certificate names are not read, so a variable set for other code cannot change the identity. | two-way |
 | D28 | PR 2a merges only after a live AES-GCM check on a Key Vault Premium key, because D8 and D16 cannot change later. If Premium has no AES keys, phase 2 stops and Managed HSM addressing comes back to the owner. | two-way |
 | D29 | Existing ECDSA signers are not changed or wrapped, so v1.1 callers see no difference. Docs and the skill point to `keys.Sign` and flag `Sign` calls with `crypto.Hash(0)`. | two-way |
+| D30 | Managed identity setups where the new SDK would use a different endpoint than v1.1, and so maybe another identity, fail at startup with a clear error: Service Fabric, Azure Arc, and `IDENTITY_ENDPOINT` without `MSI_ENDPOINT`. Cloud Shell with `AZURE_CLIENT_ID` also fails, because the SDK rejects it. Owner approved 2026-12-27. | two-way |
+| D31 | `AZURE_USERNAME` or `AZURE_PASSWORD` alone, or `AZURE_CERTIFICATE_PASSWORD` without a path, still selects managed identity, as v1.1 did, with a warning. These are the exceptions to D15's rule on partly configured credentials. | two-way |
+| D32 | Vault ignores AAD on transit keys that are not derived. v1.2.0 documents this and the upgrade skill checks for it; `Encrypt` and `Decrypt` do not change (D3). `DecryptAny` skips such keys when AAD is passed. | two-way |
+| D33 | GCP keeps D10's `_EXTERNAL_MU` algorithms. Plain `PQ_SIGN_ML_DSA_*` keys get a clear error; a live check on 2026-12-28 (UTC) showed that they also sign an external μ, so accepting them can be added later. | two-way |
+| D34 | If a host sets `MSI_ENDPOINT`, `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, and the endpoints differ, log a warning instead of failing as in D30. App Service sets all three, and it is not known whether they always match, so an error could stop working apps. | two-way |
 
 ## Design
 
@@ -105,16 +110,19 @@ reference format and behavior.
 - **Encrypt:**
   - `oct` / `oct-HSM`: `A256GCM`, AAD per D16; return
     `GBAZ | 0x01 | iv | tag | ct`. Azure generates the IV; a response without a
-    12-byte IV and 16-byte tag is an error.
+    12-byte IV and 16-byte tag is an error. Plaintext and AAD together are at
+    most 4091 bytes, and an empty plaintext is an error: Key Vault allows 4096
+    with the header, and refuses an empty value.
   - `RSA` / `RSA-HSM`: unchanged RSA-OAEP-256 output; AAD still rejected; one
     warning, without the key ID, recommends an AES key.
 - **Decrypt:**
   - AES key: require at least 33 bytes and the exact 5-byte header, then
-    `A256GCM` with the D16 AAD. An empty ciphertext is valid.
+    `A256GCM` with the D16 AAD.
   - RSA key: unchanged path, including the existing ignored-AAD warning.
 - `BindsAAD(ctx, keyID)` is true for AES keys, false for RSA keys, and
-  `ErrKeyTypeUnknown` after a 403. AAD with an unknown key type is also
-  `ErrKeyTypeUnknown`, naming the `get` permission, not advice to drop AAD.
+  `ErrKeyTypeUnknown` after a 403. `Encrypt` with AAD and an unknown key type is
+  also `ErrKeyTypeUnknown`, naming the `get` permission, not advice to drop AAD.
+  `Decrypt` then ignores AAD with a warning, as v1.1 did.
 - Errors never wrap `azcore.ResponseError`, whose text includes the URL and body
   (D21).
 
@@ -232,7 +240,7 @@ medium, 3 low. A second pass on the revision found nothing blocking and 1 high.
 |---|---|
 | Credential chain could switch identity | D15 |
 | ECDSA with `Hash(0)` signs a 32-byte prefix | D7: `Sign`/`Verify` without hash options |
-| AES keys unreachable without Managed HSM | Vendor docs list `oct-HSM` on Premium; D20, live check before release |
+| AES keys unreachable without Managed HSM | Premium created and used an `oct-HSM` key in a live check on 2026-12-28 (UTC); D20 |
 | Empty versions, stale or unbounded type cache | D25; bounded cache |
 | Header not authenticated | D16 |
 | `DecryptAny` as a confused deputy, dropped AAD | D9 |
@@ -247,6 +255,8 @@ medium, 3 low. A second pass on the revision found nothing blocking and 1 high.
 | Second pass: Premium AES premise checked too late | D28 |
 | Second pass: raw ECDSA `Sign` with `Hash(0)` | D29: documented, not changed, to keep v1.1 behavior |
 | Second pass: old data unreadable once AAD is used | D9 `NoAAD` |
+| Goal review: re-encrypting forged or swapped RSA data makes it look genuine | Documented for `NoAAD`, in the docs and the skill |
+| Goal review: AAD introduced after the readers | Docs and skill choose the AAD before deploying readers |
 | GCM IV limit | Docs: rotate well before 2^32 encryptions per key |
 
 ## Rollout
@@ -258,7 +268,9 @@ medium, 3 low. A second pass on the revision found nothing blocking and 1 high.
 - **Compatibility:**
   - Existing keys, ciphertexts and signatures keep their algorithms (D3).
   - Azure apps change SDK, but each v1.1 environment selects the same identity
-    (D15) and needs no new permission (D22).
+    (D15) or, in a few managed identity setups, fails at startup (D30) or logs a
+    warning (D34). No new
+    permission is needed (D22).
   - Code calling `azure.NewSigner` directly stops compiling (D24). Code using
     `KeyManager.NewSigner` is unaffected.
   - Azure RSA `Encrypt` logs a deprecation warning; no removal is scheduled in
