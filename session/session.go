@@ -63,10 +63,10 @@ func Flash(session *sessions.Session) *flash.Flash {
 // StoreCSRFToken stores the CSRF token on the session. A nil session or
 // zero-length token is a no-op.
 func StoreCSRFToken(session *sessions.Session, token []byte) {
-	if session == nil || len(token) == 0 {
+	if len(token) == 0 {
 		return
 	}
-	session.Values[sessionKeyCSRFToken] = token
+	sessionStore(session, sessionKeyCSRFToken, token)
 }
 
 // ClearCSRFToken removes the CSRF token from the session.
@@ -92,10 +92,7 @@ func CSRFToken(session *sessions.Session) []byte {
 // StoreLastActivity stores the time of the user's last activity, used to track
 // idle session timeouts. A nil session is a no-op.
 func StoreLastActivity(session *sessions.Session, t time.Time) {
-	if session == nil {
-		return
-	}
-	session.Values[sessionKeyLastActivity] = t.Unix()
+	sessionStore(session, sessionKeyLastActivity, t.Unix())
 }
 
 // ClearLastActivity removes the last-activity time from the session.
@@ -122,13 +119,7 @@ func LastActivity(session *sessions.Session) time.Time {
 // absolute session lifetime (see middleware.CheckSessionMaxAge). A nil session
 // is a no-op.
 func StoreCreatedAt(session *sessions.Session, t time.Time) {
-	if session == nil {
-		return
-	}
-	if session.Values == nil {
-		session.Values = make(map[any]any)
-	}
-	session.Values[sessionKeyCreatedAt] = t.Unix()
+	sessionStore(session, sessionKeyCreatedAt, t.Unix())
 }
 
 // CreatedAt returns the time the session was created, or the zero time if
@@ -149,10 +140,7 @@ func CreatedAt(session *sessions.Session) time.Time {
 
 // StoreNonce stores the session's current nonce value. A nil session is a no-op.
 func StoreNonce(session *sessions.Session, nonce string) {
-	if session == nil {
-		return
-	}
-	session.Values[sessionKeyNonce] = nonce
+	sessionStore(session, sessionKeyNonce, nonce)
 }
 
 // ClearNonce removes the nonce from the session.
@@ -174,10 +162,7 @@ func Nonce(session *sessions.Session) string {
 // StoreRegion stores the current operating region in the session. A nil session
 // is a no-op.
 func StoreRegion(session *sessions.Session, region string) {
-	if session == nil {
-		return
-	}
-	session.Values[sessionKeyRegion] = region
+	sessionStore(session, sessionKeyRegion, region)
 }
 
 // ClearRegion removes the region from the session.
@@ -203,6 +188,18 @@ func sessionGet(session *sessions.Session, key sessionKey) any {
 		return nil
 	}
 	return session.Values[key]
+}
+
+// sessionStore stores value at key, creating the session's value map if it is
+// nil. A nil session is a no-op.
+func sessionStore(session *sessions.Session, key sessionKey, value any) {
+	if session == nil {
+		return
+	}
+	if session.Values == nil {
+		session.Values = make(map[any]any)
+	}
+	session.Values[key] = value
 }
 
 // sessionClear deletes the value stored at key. A nil session is a no-op.
