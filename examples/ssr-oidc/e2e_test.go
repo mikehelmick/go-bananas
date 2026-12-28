@@ -554,6 +554,22 @@ func TestAdminAllowListIsCaseInsensitive(t *testing.T) {
 	}
 }
 
+// TestIsAdminComparesASCIICaseOnly checks that an address with a letter that
+// only Unicode case mapping turns into ASCII is not the administrator's.
+func TestIsAdminComparesASCIICaseOnly(t *testing.T) {
+	a := &app{admins: map[string]struct{}{foldEmail("Kim@example.com"): {}}}
+	for email, want := range map[string]bool{
+		"kim@example.com":      true,
+		"KIM@EXAMPLE.COM":      true,
+		"\u212aim@example.com": false, // Kelvin sign
+		"k\u0130m@example.com": false, // dotted capital I
+	} {
+		if got := a.isAdmin(&User{Email: email, EmailVerified: true}); got != want {
+			t.Errorf("isAdmin(%q) = %v, want %v", email, got, want)
+		}
+	}
+}
+
 func readClose(resp *http.Response) (string, error) {
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)

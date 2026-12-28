@@ -208,7 +208,7 @@ func newApp(ctx context.Context, cfg *appConfig) (*app, error) {
 
 	admins := make(map[string]struct{}, len(cfg.AdminEmails))
 	for _, e := range cfg.AdminEmails {
-		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
+		if e = foldEmail(strings.TrimSpace(e)); e != "" {
 			admins[e] = struct{}{}
 		}
 	}
@@ -422,8 +422,20 @@ func (a *app) isAdmin(u *User) bool {
 	if !u.EmailVerified {
 		return false
 	}
-	_, ok := a.admins[strings.ToLower(u.Email)]
+	_, ok := a.admins[foldEmail(u.Email)]
 	return ok
+}
+
+// foldEmail lower-cases the ASCII letters of an email address. strings.ToLower
+// is not safe here: it also maps some non-ASCII letters to ASCII ones, so two
+// addresses that belong to different people could compare as equal.
+func foldEmail(email string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, email)
 }
 
 func (a *app) handleAdmin(w http.ResponseWriter, r *http.Request) {
