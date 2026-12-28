@@ -39,8 +39,8 @@ import (
 // maxInput is the longest input that a target takes.
 const maxInput = 64 << 10
 
-// tokenMark stands for the session's CSRF token in the headers and body of a
-// raw request. The real token is random, so no input can contain it.
+// tokenMark stands for the session's CSRF token in the headers, query and body
+// of a raw request. The real token is random, so no input can contain it.
 const tokenMark = "CSRF_TOKEN"
 
 // rawRequest returns a raw request with a body of the right length.
@@ -112,7 +112,9 @@ func rawSeeds() []string {
 		rawRequest("GET", `/\evil.example//`, "", ""),
 		rawRequest("GET", "http://"+allowedHost+"/back", "", ""),
 		rawRequest("GET", "http://evil.example/a//b", "", ""),
+		rawRequest("GET", "/?#%zz", "", ""),
 		rawRequest("CONNECT", "evil.example:443", "", ""),
+		"CONNECT user@ HTTP/1.0\r\n\r\n",
 		rawRequest("OPTIONS", "*", "", ""),
 
 		// Hosts and proxy headers.
@@ -161,6 +163,8 @@ func parseRaw(raw []byte, token string) (r *http.Request, hasToken bool) {
 			}
 		}
 	}
+	// Here it must not count: URLs end up in logs and in Referer.
+	r.URL.RawQuery = strings.ReplaceAll(r.URL.RawQuery, tokenMark, token)
 	body, bodyErr := io.ReadAll(r.Body)
 	if bytes.Contains(body, []byte(tokenMark)) {
 		body = bytes.ReplaceAll(body, []byte(tokenMark), []byte(token))
@@ -237,15 +241,17 @@ func FuzzRawRequest(f *testing.F) {
 				r.AddCookie(c)
 			}
 		}
-		// MutateMethod changes the method, and handlers may change the rest.
-		sent := *r
+		sent := *r // MutateMethod changes the method
 		w := a.serve(r)
-		sent.Header = r.Header
 		a.checkResponse(tb, &sent, w)
 
+		// An unsafe request needs the token for every page, even one that only
+		// reads: its method may have been changed on the way.
+		safe := sent.Method == http.MethodGet || sent.Method == http.MethodHead || sent.Method == http.MethodOptions
 		for _, name := range a.ran() {
 			switch {
-			case name == "home", name == "static", name == "back", name == "read":
+			case name == "static":
+			case safe && (name == "home" || name == "back" || name == "read"):
 			case isPrivate(name):
 				if !loggedIn {
 					tb.Errorf("%q ran without a login", name)

@@ -489,7 +489,7 @@ var cspRE = regexp.MustCompile(`^default-src 'self'; script-src 'self' 'nonce-[A
 
 // checkLocation checks that a redirect stays on this site.
 //
-// One case is exempt. If the request target itself names a host, as in
+// One case is exempt. If the request target itself names a host or a user, as in
 // "GET http://other/a//b", mux's redirect to the clean path repeats that host.
 // Browsers send such targets only to a proxy, so nobody can make a visitor
 // send one here.
@@ -497,7 +497,7 @@ func (a *testApp) checkLocation(tb testing.TB, r *http.Request, h http.Header) {
 	tb.Helper()
 
 	loc, ok := h["Location"]
-	if !ok || (!a.matched && (r.URL.Scheme != "" || r.URL.Host != "")) {
+	if !ok || (!a.matched && (r.URL.Scheme != "" || r.URL.Host != "" || r.URL.User != nil)) {
 		return
 	}
 	if !onSite(loc[0]) {
@@ -509,6 +509,8 @@ func (a *testApp) checkLocation(tb testing.TB, r *http.Request, h http.Header) {
 func onSite(loc string) bool {
 	// Browsers drop these bytes, and read a backslash as a slash.
 	loc = strings.NewReplacer("\t", "", "\r", "", "\n", "", `\`, "/").Replace(strings.TrimSpace(loc))
+	// The fragment can't change the target, but url.Parse refuses a malformed one.
+	loc, _, _ = strings.Cut(loc, "#")
 	u, err := url.Parse(loc)
 	if err != nil {
 		return false
@@ -621,16 +623,18 @@ func TestOnSite(t *testing.T) {
 	t.Parallel()
 
 	for loc, want := range map[string]bool{
-		"/a?b=//evil.example":          true,
-		"sub/":                         true,
-		"https://" + allowedHost + "/": true,
-		"https://evil.example/":        false,
-		"//evil.example/":              false,
-		`/\evil.example`:               false,
-		"/\t/evil.example":             false,
-		"https:evil.example":           false,
-		"javascript:alert(1)":          false,
-		"https://x@" + allowedHost:     false,
+		"/a?b=//evil.example":                  true,
+		"sub/":                                 true,
+		"https://" + allowedHost + "/":         true,
+		"/?#%zz":                               true,
+		"https://evil.example/":                false,
+		"https://evil.example#@" + allowedHost: false,
+		"//evil.example/":                      false,
+		`/\evil.example`:                       false,
+		"/\t/evil.example":                     false,
+		"https:evil.example":                   false,
+		"javascript:alert(1)":                  false,
+		"https://x@" + allowedHost:             false,
 	} {
 		if got := onSite(loc); got != want {
 			t.Errorf("onSite(%q) = %v, want %v", loc, got, want)
