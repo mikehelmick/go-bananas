@@ -5,7 +5,7 @@ Status: approved · Author: Mike Helmick · 2026-12-27
 ## Goal
 
 Before v1.2.0 merges, fuzz everything an outsider can influence and fix what that
-finds. Add two opt-in browser defenses, and close three gaps in the repository's
+finds. Add two opt-in browser defenses, and close four gaps in the repository's
 settings.
 
 ## Decisions
@@ -17,7 +17,7 @@ settings.
 | D3 | The PRs stack on #105, so the suite covers the v1.2.0 code. | two-way |
 | D4 | Findings are fixed openly in the PRs, also when v1.1.5 is affected. The owner sees a security fix locally before it is pushed, merges fast, and files a GHSA if it merits one. | one-way |
 | D5 | The settings and both features are part of v1.2.0. | two-way |
-| D6 | The features are opt-in. An app that changes nothing behaves as before. | two-way |
+| D6 | The features are opt-in. Without the options, `HandleCSRF` and `SecureHeaders` behave as before. The bug fixes apply to every app. | two-way |
 | D7 | Public API: `WithCrossOriginProtection(*http.CrossOriginProtection) CSRFOption`, `WithCrossOriginOpenerPolicy(string) SecureOption`, `WithPermissionsPolicy(string) SecureOption`. | one-way |
 | D8 | The cross-origin check runs before the token check. Both failures give the same 401 page; only the log tells them apart. It runs after the safe-method check and before `HandleCSRF` reads the body, so an oversized cross-origin form gets 401, not 413. | one-way once released |
 | D9 | The cross-origin check is `(*http.CrossOriginProtection).Check`. A deny handler set on it is not used, because of D8; the GoDoc says so. Nil means off, with a startup warning. | one-way once released |
@@ -28,9 +28,9 @@ settings.
 | D14 | The required-checks rule goes on after #96–#105 merge. Those PRs have no check results until they target `main` and are pushed again, so the rule would block them. The rule requires branches to be up to date, because a check result belongs to a commit, not to its base. | two-way |
 | D15 | Targets have limits: inputs over 64 KiB are skipped, and nothing leaves the process except to a loopback test server. | two-way |
 | D16 | A saved input is rewritten by hand to the smallest synthetic case, with fake credentials only. | two-way |
-| D17 | Remote ECDSA signatures are verified against the signer's public key before they are returned, as ML-DSA signatures already are. | two-way |
-| D18 | A security fix that affects v1.1.5 ships in v1.1.6, before v1.2.0. | one-way |
-| D19 | v1.1.6 waits for the fuzz run, so it holds every such fix. Until then the fixes stay local. | two-way |
+| D17 | Remote ECDSA signatures are verified against the signer's public key before they are returned, as ML-DSA signatures already are. This replaces D29 of the post-quantum design for the cloud signers. | two-way |
+| D18 | v1.1.6 has only the session-cookie caching fix (GHSA-wxmr-332r-c49g) and the example app's admin-email fix, so that it is quick to review and safe to install. The other fixes ship in v1.2.0 only, and the release notes say so. Changed on 2026-12-28; before, every security fix was to ship in v1.1.6. | one-way |
+| D19 | v1.1.6 waits for the fuzz run, in case that finds another fix for it. Until then the fixes stay local. | two-way |
 
 ## Design
 
@@ -71,8 +71,8 @@ Each provider gets a transport that returns fuzzed status, headers and body.
 
 | Target | Rules |
 |---|---|
-| `FuzzAzureReply`, `FuzzAWSReply`, `FuzzGCPReply`, `FuzzVaultReply` | no panic; `Encrypt` never succeeds with an empty ciphertext; `Decrypt` succeeds only if the reply has a plaintext field, which may be empty; a signature that is returned verifies; a canary in the reply or plaintext is never in an error or log |
-| `FuzzSecretReply` in `secrets/azure`, `secrets/aws`, `secrets/gcp`, `secrets/vault` | no panic; no success without a value; the canary is never in an error or log |
+| `FuzzAzureReply`, `FuzzAWSReply`, `FuzzGCPReply`, `FuzzVaultReply` | no panic; `Encrypt` never succeeds with an empty ciphertext; `Decrypt` succeeds only if the reply has a plaintext field, which may be empty; a signature that is returned verifies; a canary in the reply or plaintext is never in an error or log, except in the code and message of a service error from AWS or Google Cloud, and in a key's type or version number |
+| `FuzzSecretReply` in `secrets/azure`, `secrets/aws`, `secrets/gcp`, `secrets/vault` | no panic; no success without a value; the canary is never in an error or log, with the same exception for service errors |
 
 A reply comes over TLS from the cloud provider, so a bug here is a robustness
 problem, not a remote attack, unless it leaks a secret or accepts a forged signature.
@@ -105,7 +105,7 @@ The owner approves each change when it is made.
 |---|---|
 | Secret scanning and push protection | first |
 | Approval for workflow runs from outside contributors | with F0 |
-| Require `test`, `lint` and CodeQL to pass on `main` | after #96–#105 merge (D14), with the check names taken from a real PR. CodeQL runs only on a schedule today; F0 adds pull requests. |
+| Require `test`, `lint` and CodeQL to pass on `main` | after #96–#105 merge (D14), with the check names taken from a real PR. CodeQL ran only on a schedule; F0 added pull requests. |
 | Immutable releases | before v1.2.0 is published, after a dry run |
 
 ## Phases

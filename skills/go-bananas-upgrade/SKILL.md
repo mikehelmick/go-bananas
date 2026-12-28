@@ -41,7 +41,7 @@ go version
 - A `=> ../path` replace directive (common in monorepos and in the repo's own
   examples) means the version comes from that local checkout, not a tag. Ask the
   user which release it corresponds to; if unknown, assume v1.0.x and scan.
-- Already `v1.2.0` or later: nothing to bump. Run the **Check** entries (C1, C2)
+- Already `v1.2.0` or later: nothing to bump. Run the **Check** entries (C1–C3)
   in Step 3, and offer the opt-in entries: B1 and B2 for browser defenses, P1–P5
   for post-quantum keys.
 - On any version from v1.1.0, you can still run the Step 2 scan to find v1.0-era
@@ -501,9 +501,9 @@ until you opt in.
 
 The entries come in four groups. Finish the first two before you offer the others:
 
-- **Required (R1–R7):** what the upgrade itself can break. R1–R4 are about Azure.
-- **Check (C1, C2):** problems that exist on v1.1 too. v1.2.0 doesn't fix them,
-  but adds the tools to.
+- **Required (R1–R8):** what the upgrade itself can break. R1–R4 are about Azure.
+- **Check (C1–C3):** problems that exist on v1.1 too. v1.2.0 fixes at most part of
+  each; the rest is in the app.
 - **Opt-in (B1, B2):** browser defenses. Recommend them to every app that serves
   HTML pages.
 - **Opt-in (P1–P5):** the move to post-quantum keys. Only when the user wants it.
@@ -668,10 +668,20 @@ identity. Most setups that could now reach a different identity are errors inste
   - asserts a signer to `*gcpkms.Signer`. For an ECDSA key it now fails. Use the
     `crypto.Signer` interface.
   - signs a whole message with a Vault key. It now gets an error, unless the message
-    is exactly 32, 48 or 64 bytes long, like a digest. See C2: this is a security
-    bug today.
-  - matches text in Vault or AWS errors. The response body is no longer in it. Use
-    `errors.As` with the SDK's type and check the status or code.
+    is as long as the hash in the options, or exactly 32, 48 or 64 bytes long if they
+    name none. See C2: this is a security bug today.
+  - matches text in Vault or AWS errors. The response body is no longer in it, except
+    for the code and message of an AWS service error. Use `errors.As` with the SDK's
+    type and check the status or code.
+
+**R8. Session changes after an early flush.**
+
+- Grep: `grep -rnE --include='*.go' '\.Flush\(\)|FlushError|NewResponseController' .`
+- Affected if a handler behind `RequireSession` flushes before its first write and
+  changes the session after that flush. The flush now sends the session cookie. With
+  `GzipResponse`, v1.1 still saved those changes; now they are lost without an error.
+- Fix: change the session, such as at login or logout, before the first flush or
+  write.
 
 ### Check: these already matter on v1.1
 
@@ -709,12 +719,15 @@ identity. Most setups that could now reach a different identity are errors inste
 - Affected if the signer comes from go-bananas. Look at what is passed as the
   second argument:
 
-  | Passed | ECDSA key today | ML-DSA key later |
+  | Passed | ECDSA key on v1.1 | ML-DSA key later |
   |---|---|---|
   | The message, options nil | `FILESYSTEM` signs **only the first 32 bytes**; anyone can swap the rest. GCP returns an error; AWS panics; Azure and Vault ignore the options and send it as a digest | Correct |
   | The message, `crypto.Hash(0)` | `FILESYSTEM`, GCP and AWS return an error; Azure and Vault as above | Correct |
   | A SHA-256 digest, options nil or `crypto.Hash(0)` | Works, or fails as above | **Signs the digest as if it were the message**, so `keys.Verify` rejects it |
   | A SHA-256 digest, `crypto.SHA256` | Correct | Returns an error |
+
+  On v1.2.0, Vault refuses a message unless it is 32, 48 or 64 bytes long (R7).
+  `FILESYSTEM` has not changed.
 
 - Fix: `keys.Sign` hashes as the key needs. Pass the **message**, not a digest:
 
@@ -738,9 +751,23 @@ identity. Most setups that could now reach a different identity are errors inste
   supports P-256 and ML-DSA only. Calls such as `token.Sign(key)`, or `Sign` on
   RSA or Ed25519 keys the app made itself, aren't affected.
 
+**C3. Sign-in code copied from `examples/ssr-oidc`.** The library isn't affected.
+
+- Grep: `grep -rnE --include='*.go' 'strings\.(ToLower|EqualFold)\(|\.Subject\b|"sub"' .`,
+  then read the login callback and the admin check.
+- Affected if the app:
+  - compares admin emails with `strings.ToLower` or `strings.EqualFold`. They match a
+    few non-ASCII letters to ASCII ones, so two different addresses can compare
+    equal. This matters if the identity provider verifies non-ASCII addresses.
+  - accepts an ID token with an empty subject, and uses the subject to identify users.
+  - stores claims of any length in the session cookie, which browsers limit to about
+    4 KB.
+- Fix: copy `foldEmail`, the subject check and the length limit from the current
+  example.
+
 ### Opt-in: browser defenses
 
-An app that doesn't add these options sends the same responses as on v1.1. They
+Without these options, `HandleCSRF` and `SecureHeaders` work as on v1.1. The options
 don't compile on v1.1, so add them after the bump, and remove them before a
 downgrade.
 
