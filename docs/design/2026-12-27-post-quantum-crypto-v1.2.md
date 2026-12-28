@@ -1,6 +1,6 @@
 # Post-quantum crypto for v1.2.0
 
-Status: draft · Author: Mike Helmick · 2026-12-27
+Status: approved · Author: Mike Helmick · 2026-12-27
 
 ## Goal
 
@@ -52,7 +52,7 @@ The Azure packages use the old `services/keyvault/v7.0` SDK on the deprecated
 | D6 | The `go-bananas-upgrade` skill gets a v1.1.x → v1.2.0 section. | two-way |
 | D7 | ML-DSA is opted into per key with a new optional interface `SigningKeyAlgorithmCreator`. `CreateSigningKey` keeps creating ECDSA. Signers stay `crypto.Signer`; ML-DSA signs the whole message with `crypto.Hash(0)`. `keys.Verify(pub, alg, msg, sig)` takes the expected algorithm and no hash options, and `keys.Sign(signer, msg)` picks the hashing, so a 32-byte-prefix forgery is not possible through them. | one-way |
 | D8 | New Azure AES ciphertexts: `"GBAZ"` · version `0x01` · 12-byte IV · 16-byte tag · ciphertext. `Decrypt` chooses the format from the key version's type (cached): AES keys require the header, RSA keys use the raw legacy format. | one-way |
-| D9 | `keys.DecryptAny` tries up to 8 `DecryptKey` values in order and returns the ID that worked. With AAD, it uses a key only if the manager confirms that key checks AAD. `DecryptKey{ID, NoAAD: true}` marks an old key whose data never had AAD. Keys must come from configuration, never from the data. **`NoAAD` pending owner approval.** | one-way |
+| D9 | `keys.DecryptAny` tries up to 8 `DecryptKey` values in order and returns the ID that worked. With AAD, it uses a key only if the manager confirms that key checks AAD. `DecryptKey{ID, NoAAD: true}` marks an old key whose data never had AAD. Keys must come from configuration, never from the data. | one-way |
 | D10 | Cloud ML-DSA always uses external μ: GCP keys are created as `PQ_SIGN_ML_DSA_*_EXTERNAL_MU`, AWS sends `MessageType: EXTERNAL_MU`. μ is computed locally, so message size is unlimited and the message never leaves the app. | one-way |
 | D11 | Algorithm values `keys.ECDSAP256`, `keys.MLDSA44`, `keys.MLDSA65`, `keys.MLDSA87`. Docs recommend ML-DSA-65. | two-way |
 | D12 | `FILESYSTEM` stores ML-DSA keys as PKCS#8 DER. Superseded in part by D17: the algorithm comes from metadata, not from sniffing the file. | one-way |
@@ -67,7 +67,7 @@ The Azure packages use the old `services/keyvault/v7.0` SDK on the deprecated
 | D21 | Azure errors carry only the status and error code. Legacy environment values are read directly, never written back to the environment. | two-way |
 | D22 | No new Azure permission for existing apps: if the key-type lookup returns 403, use the RSA path as v1.1 did. Azure rejects RSA-OAEP on an AES key, so this cannot weaken an AES key. AES keys need `get`. A 403 is remembered for 5 minutes. | two-way |
 | D23 | AWS ML-DSA keys are created outside the framework, as AWS signing keys are today. `NewSigner` detects the key spec. | two-way |
-| D24 | `azure.NewSigner` takes `*azkeys.Client` instead of the old SDK's `*keyvault.BaseClient`. **Pending owner approval.** | one-way |
+| D24 | `azure.NewSigner` takes `*azkeys.Client` instead of the old SDK's `*keyvault.BaseClient`. | one-way |
 | D25 | AES keys need an explicit key version. An empty version skips the lookup and uses the RSA path, as v1.1 did. | two-way |
 | D26 | Vault ML-DSA merges only after a run against real Vault Enterprise; otherwise it drops out of v1.2.0. | two-way |
 | D27 | The v1.1 variable names stay the supported ones and the `azidentity` certificate names are not read, so a variable set for other code cannot change the identity. | two-way |
