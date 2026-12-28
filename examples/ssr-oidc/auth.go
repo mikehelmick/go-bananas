@@ -66,6 +66,10 @@ const (
 	sessionVerifierKey = "oidc_verifier"
 )
 
+// maxClaimLen is the longest subject, email or name, in bytes, that Callback
+// accepts. The longest valid email address has 320.
+const maxClaimLen = 320
+
 // resetSession replaces the session's value map with a fresh one. It is used at
 // the login/logout privilege boundary to defend against session fixation: any
 // pre-authentication state (including the CSRF token, which the CSRF middleware
@@ -246,6 +250,16 @@ func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
 	if idToken.Subject == "" {
 		response.InternalError(w, r, o.renderer, errors.New("id token has no subject"))
 		return
+	}
+
+	// The user is stored in the session cookie, which holds about 4 KB. A user
+	// that does not fit would make the save fail, and the browser would keep its
+	// old cookie with the flow state in it.
+	for _, claim := range []string{idToken.Subject, claims.Email, claims.Name} {
+		if len(claim) > maxClaimLen {
+			response.InternalError(w, r, o.renderer, errors.New("id token claim is too long"))
+			return
+		}
 	}
 
 	// Reset the session at the authentication boundary (fixation defense), then

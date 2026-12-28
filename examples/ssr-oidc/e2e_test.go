@@ -1050,6 +1050,15 @@ func TestCallbackFailureClearsFlowState(t *testing.T) {
 			wantCode:     http.StatusInternalServerError,
 			wantExchange: true,
 		},
+		{
+			name:   "name too long for the session cookie",
+			claims: map[string]any{"name": strings.Repeat("a", 5000)},
+			callback: func(t *testing.T, client *http.Client, authURL *url.URL) *url.URL {
+				return authorizeAt(t, client, authURL)
+			},
+			wantCode:     http.StatusInternalServerError,
+			wantExchange: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			idp := newFakeIDP(t, tc.claims)
