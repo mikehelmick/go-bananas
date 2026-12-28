@@ -667,8 +667,9 @@ identity. Most setups that could now reach a different identity are errors inste
 - Affected if the app:
   - asserts a signer to `*gcpkms.Signer`. For an ECDSA key it now fails. Use the
     `crypto.Signer` interface.
-  - signs a whole message with a Vault key. It now gets an error. See C2: this is a
-    security bug today.
+  - signs a whole message with a Vault key. It now gets an error, unless the message
+    is exactly 32, 48 or 64 bytes long, like a digest. See C2: this is a security
+    bug today.
   - matches text in Vault or AWS errors. The response body is no longer in it. Use
     `errors.As` with the SDK's type and check the status or code.
 
