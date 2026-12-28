@@ -19,14 +19,16 @@ settings.
 | D5 | The settings and both features are part of v1.2.0. | two-way |
 | D6 | The features are opt-in. An app that changes nothing behaves as before. | two-way |
 | D7 | Public API: `WithCrossOriginProtection(*http.CrossOriginProtection) CSRFOption`, `WithCrossOriginOpenerPolicy(string) SecureOption`, `WithPermissionsPolicy(string) SecureOption`. | one-way |
-| D8 | The cross-origin check runs before the token check. Both failures give the same response; only the log tells them apart. | two-way |
-| D9 | The cross-origin check is `(*http.CrossOriginProtection).Check`. A deny handler set on it is not used, because of D8. Nil means off. | two-way |
+| D8 | The cross-origin check runs before the token check. Both failures give the same 401 page; only the log tells them apart. It runs after the safe-method check and before `HandleCSRF` reads the body, so an oversized cross-origin form gets 401, not 413. | one-way once released |
+| D9 | The cross-origin check is `(*http.CrossOriginProtection).Check`. A deny handler set on it is not used, because of D8; the GoDoc says so. Nil means off, with a startup warning. | one-way once released |
 | D10 | The whole-request harness is a test-only package, `internal/apptest`, with the recommended middleware chain. The OIDC sequence uses the example app's existing harness. | two-way |
 | D11 | Every new target runs at least 10 minutes on the owner's machine, and every existing one 2 minutes, before anything is pushed. CI never sees a new target first. | two-way |
-| D12 | Nightly CI splits the targets over 4 jobs. Pull requests run only the seeds and saved inputs, as part of `make test-acc`. | two-way |
-| D13 | `ci.yml` runs on every pull request, not only those to `main`, so stacked PRs get checks. | two-way |
-| D14 | The required-checks rule goes on after #96–#105 merge. Those PRs have no check results until they target `main` and are pushed again, so the rule would block them. | two-way |
+| D12 | Nightly CI splits the targets over 4 jobs. Its public log names only the package, target and result, never the input. Pull requests run only the seeds and saved inputs, through `make test-acc` and `make test-examples`. | two-way |
+| D13 | `ci.yml` runs on every pull request, not only those to `main`, so stacked PRs get checks. This is the first PR of the stack. | two-way |
+| D14 | The required-checks rule goes on after #96–#105 merge. Those PRs have no check results until they target `main` and are pushed again, so the rule would block them. The rule requires branches to be up to date, because a check result belongs to a commit, not to its base. | two-way |
 | D15 | Targets have limits: inputs over 64 KiB are skipped, and nothing leaves the process except to a loopback test server. | two-way |
+| D16 | A saved input is rewritten by hand to the smallest synthetic case, with fake credentials only. | two-way |
+| D17 | Remote ECDSA signatures are verified against the signer's public key before they are returned, as ML-DSA signatures already are. | two-way |
 
 ## Design
 
@@ -39,9 +41,14 @@ redirect with `response.Back`, and static files. Each handler records that it ra
 
 | Target | Input | Rules |
 |---|---|---|
-| `FuzzRawRequest` | bytes, parsed by `http.ReadRequest` | no 5xx and no recovered panic; no state change without the session's token; no private page without a login; a redirect stays on an allowed host; every response has the security headers; input never appears unescaped in HTML |
-| `FuzzSessionSequence` | a list of operations: visit, log in, log out, post with the right, wrong, missing or another session's token, change or swap cookies, let the session idle, rotate the cookie key | the same rules, and: a changed cookie never gives a login; logging out ends the login in that browser; one session's token never works in another |
-| `FuzzOIDCSequence` (example app) | order and content of login, callback, replay, and identity provider replies | a login needs the state, nonce and signature of that flow; each flow works once; failure leaves no flow state |
+| `FuzzRawRequest` | bytes, parsed by `http.ReadRequest` | no recovered panic, and no 5xx; no state change without the session's token; no private page without a login; `Location` is relative or on an allowed host; no response has both `Set-Cookie` and `Cache-Control: public`; responses from a matched route have the security headers; a canary with `<"'&` never appears unescaped in HTML |
+| `FuzzSessionSequence` | a list of operations: visit, log in, log out, post with the right, wrong, missing or another session's token, change or swap cookies, let the session idle, rotate the cookie key | the same rules, and: an accepted cookie holds exactly the values the server issued under that name; logging out ends the login in a browser that does not restore an old cookie; one session's token never works in another; a session survives key rotation while the old key is kept, and ends when it is removed |
+| `FuzzOIDCSequence` (example app) | order and content of login, callback, replay, and identity provider replies | a login needs the state, nonce and signature of that flow; each flow works once in a browser that does not restore an old cookie; failure leaves no flow state |
+
+The app runs in production mode with `r.TLS` set and an allowlist, with a separate
+plain-HTTP case. Requests whose `Host` the real server would reject are skipped.
+The HTTPS redirect, the bad-host reply and mux's path redirect are the only
+responses exempt from the header rule. `/readyz` may return 503.
 
 `session`, `webctx` and `server` get their own small targets for typed getters on
 hostile session values and for the health handlers.
@@ -50,10 +57,10 @@ hostile session values and for the health handlers.
 
 | Target | Rules |
 |---|---|
-| `FuzzSignVerify` | a signature from `keys.Sign` verifies; a change to the message, signature, key or algorithm does not |
+| `FuzzSignVerify` | a signature from `keys.Sign` verifies; a change to the message, key or algorithm does not, nor does a flipped bit in the signature |
 | `FuzzVerifyArbitrary` | arbitrary signature bytes never verify and never panic |
 | `FuzzDecryptAny` | the result is the plaintext of the key that wrote it; with AAD, only a key that checks AAD, or one marked `NoAAD`, is used; at most 8 keys |
-| `FuzzFilesystemMetadata` | arbitrary metadata and key files give an error or a key of the stated algorithm |
+| `FuzzFilesystemMetadata` | arbitrary metadata and key files give an error or a key of the stated algorithm; a key without metadata is an ECDSA key, as documented |
 | `FuzzMu` | `mldsamu.Compute` equals signing the message with the standard library |
 
 ### Cloud replies
@@ -62,23 +69,31 @@ Each provider gets a transport that returns fuzzed status, headers and body.
 
 | Target | Rules |
 |---|---|
-| `FuzzAzureReply`, `FuzzAWSReply`, `FuzzGCPReply`, `FuzzVaultReply` | no panic; `Encrypt`, `Decrypt` and `Sign` never report success with an empty or wrong-size result; a signature returned by a remote ML-DSA signer verifies; the Azure response body is never in an error |
-| `FuzzSecretReply` in `secrets/azure`, `secrets/aws`, `secrets/vault` | no panic; no success without a value; the secret is never in an error |
+| `FuzzAzureReply`, `FuzzAWSReply`, `FuzzGCPReply`, `FuzzVaultReply` | no panic; `Encrypt` never succeeds with an empty ciphertext; `Decrypt` succeeds only if the reply has a plaintext field, which may be empty; a signature that is returned verifies; a canary in the reply or plaintext is never in an error or log |
+| `FuzzSecretReply` in `secrets/azure`, `secrets/aws`, `secrets/gcp`, `secrets/vault` | no panic; no success without a value; the canary is never in an error or log |
 
 A reply comes over TLS from the cloud provider, so a bug here is a robustness
 problem, not a remote attack, unless it leaks a secret or accepts a forged signature.
 
 ### Features
 
-- `HandleCSRF`: if set, `Check(r)` runs for each request before the body is read.
-  The token check follows. The two are independent.
+- `HandleCSRF`: if set, `Check(r)` runs where D8 says. The token check follows, and
+  is still needed: a request with neither `Sec-Fetch-Site` nor `Origin` passes `Check`.
+- With `MutateMethod`, `Check` and its bypass patterns see the overridden method. An
+  override only gives PUT, PATCH or DELETE, so it cannot make a request look safe.
 - `SecureHeaders`: sets each header if its value is not empty.
-- Docs recommend `same-origin` for the opener policy, `same-origin-allow-popups`
-  for apps with login pop-ups, and turning off unused browser features. They
-  explain the exceptions for `form_post` and SAML logins.
-- `FuzzCrossOrigin`: with the option on, a request that a browser marks as
-  cross-site never reaches a state-changing handler, even with a valid token,
-  unless the origin is trusted.
+- Docs recommend `same-origin` for the opener policy and turning off unused browser
+  features. Advice for login pop-ups is written after a test in a real browser.
+- Docs for `form_post` and SAML: put the callback on a subrouter without
+  `HandleCSRF`, protected by single-use state and nonce, or by `InResponseTo` and the
+  assertion signature. Do not trust the identity provider's origin: that exempts it
+  on every route.
+- Docs for a proxy that changes `Host`: add the public origin with
+  `AddTrustedOrigin`. Never copy `X-Forwarded-Host` into `r.Host`.
+- `FuzzCrossOrigin`: with the option on, a non-safe request whose `Sec-Fetch-Site` is
+  set and is not `same-origin` or `none` never reaches a handler, even with a valid
+  token, unless its origin is trusted or a bypass pattern matches. This includes
+  `same-site`: a hostile subdomain can plant its own cookie and token.
 
 ### Settings
 
@@ -87,13 +102,14 @@ The owner approves each change when it is made.
 | Setting | When |
 |---|---|
 | Secret scanning and push protection | first |
-| Immutable releases | before v1.2.0 is published |
-| Require `test`, `lint` and CodeQL to pass on `main` | after #96–#105 merge (D14) |
+| Approval for workflow runs from outside contributors | with F0 |
+| Require `test`, `lint` and CodeQL to pass on `main` | after #96–#105 merge (D14), with the check names taken from a real PR. CodeQL runs only on a schedule today; F0 adds pull requests. |
+| Immutable releases | before v1.2.0 is published, after a dry run |
 
 ## Phases
 
 1. **Fuzz the framework** — works when: every rule in the first two tables has a
-   target that ran for 10 minutes with no open finding. PRs: F1 app harness, F2
+   target that ran for 10 minutes with no open finding. PRs: F0 CI triggers, F1 app harness, F2
    OIDC and sessions, F3 crypto.
 2. **Fuzz the providers** — works when: the same for the third table. PRs: F4 keys,
    F5 secrets.
@@ -115,7 +131,9 @@ A fix goes in the PR of the target that found it, with the input saved as a test
 
 ## Security
 
-`design-security-reviewer`: pending.
+`design-security-reviewer` ran on 2026-12-27. Its findings about the design are folded
+into D8, D9, D12–D17, the rules above and the settings order. Bugs that it found in
+the code are handled under D4, each in the PR that fixes it.
 
 ## Rollout
 

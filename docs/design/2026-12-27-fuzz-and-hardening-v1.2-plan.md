@@ -23,8 +23,18 @@
 - Flaky targets: map order, time, and shared state between runs.
 - `CrossOriginProtection` with a proxy that changes `Host`, and with old browsers that send no `Sec-Fetch-Site`.
 - Options given nil or an empty string.
+- Time and retries: use `testing/synctest` or old timestamps, and turn off SDK retries in fakes.
 
 ## Phase 1: fuzz the framework
+
+### PR F0: CI triggers
+
+**Files:** modify `.github/workflows/ci.yml`, `.github/workflows/codeql-analysis.yml`.
+
+- [ ] `ci.yml`: remove the `branches` filter from `pull_request`, and group concurrency by `github.event.pull_request.number || github.ref`, so a fork's branch name cannot cancel another run.
+- [ ] `ci.yml`: move the two reviewdog steps, which need `checks: write`, to a job that runs no code from the PR. Never use `pull_request_target`.
+- [ ] `codeql-analysis.yml`: run on pull requests and on pushes to `main`.
+- [ ] Record the exact check names from a real PR for the required-checks rule.
 
 ### PR F1: whole requests
 
@@ -35,7 +45,7 @@
 - [ ] Write `TestApp`: login, form post with a token, and a redirect work; a post without a token does not.
 - [ ] Write `FuzzRawRequest(f)` with input `raw []byte, loggedIn bool` and the rules in the design. Seeds: each route and method, multipart and urlencoded forms, `_method`, duplicate headers, absolute-form URLs, odd `Host`, `X-Forwarded-*`, `Range`, `Referer`, encoded and dotted static paths.
 - [ ] Write `FuzzSessionSequence(f)` with input `ops []byte`: one byte for the operation, one for its argument, at most 64 operations, over 2 browsers.
-- [ ] Break and undo: skip the token compare; skip `RequireAuthenticated`; drop the allowed-hosts check in `response.Back`; turn off one header; print a form value with `template.HTML`.
+- [ ] Break and undo: skip the token compare; skip `RequireAuthenticated`; drop the `r.Host` comparison in `response.Back`; turn off one header; print a form value with `template.HTML`.
 - [ ] Run, fix, save inputs, commit.
 
 ### PR F2: OIDC and session values
@@ -63,12 +73,13 @@
 **Files:** modify `keys/azure/fuzz_test.go`; create `keys/aws/fuzz_test.go`, `keys/gcp/fuzz_test.go`, `keys/vault/fuzz_test.go`. Change the existing fakes to take `testing.TB`.
 
 - [ ] Write the four reply targets with input `op uint8, status uint16, body []byte`. Seeds are valid replies from the existing fakes, so the fuzzer starts from the right shape. GCP takes `proto.Unmarshal` of the body.
+- [ ] Verify ECDSA signatures in `keys/azure`, `keys/aws`, `keys/gcp` and `keys/vault` before returning them (D17), with a test for each that a wrong signature is refused.
 - [ ] Break and undo: skip local signature verification; accept any IV length; wrap the SDK error unchanged.
 - [ ] Run, fix, save inputs, commit.
 
 ### PR F5: secret providers
 
-**Files:** create `secrets/azure/fuzz_test.go`; modify `secrets/aws/fuzz_test.go`, `secrets/vault/fuzz_test.go`.
+**Files:** create `secrets/azure/fuzz_test.go`, `secrets/gcp/fuzz_test.go`; modify `secrets/aws/fuzz_test.go`, `secrets/vault/fuzz_test.go`.
 
 - [ ] Write `FuzzSecretReply` in each, with the same input.
 - [ ] Break and undo: include the body in the error.
@@ -88,9 +99,10 @@ func WithCrossOriginOpenerPolicy(policy string) SecureOption
 func WithPermissionsPolicy(policy string) SecureOption
 ```
 
-- [ ] Write the tests first: a cross-site POST with a valid token gets the same status and body as a bad token; same-origin passes; a trusted origin passes; no headers passes and still needs a token; nil is off; a deny handler on `p` is not called; an overridden method is checked; each header is sent only if set; without options, responses equal those from before.
+- [ ] Write the tests first: a cross-site POST with a valid token gets the same status and body as a bad token; same-origin passes; a trusted origin passes; no headers passes and still needs a token; nil is off and logs a warning; a deny handler on `p` is not called; both ways to mount `MutateMethod`; `same-site` with a planted cookie and token is refused; a changed `Host` fails without, and passes with, the trusted origin; `Origin: null`; an `Origin` with another scheme; `Host` with `:443`; a `form_post` login on its own subrouter works end to end; each header is sent only if set; without options, responses equal those from before.
 - [ ] Implement.
 - [ ] Write `FuzzCrossOrigin(f)` with input `method, secFetchSite, origin, host string, validToken bool`.
+- [ ] Test login pop-ups with the opener policy in a real browser, then write that advice.
 - [ ] Use all three options in the example app.
 - [ ] Break and undo: run the check after the handler; ignore its error.
 - [ ] Run, commit.
@@ -99,16 +111,16 @@ func WithPermissionsPolicy(policy string) SecureOption
 
 ### PR F7: CI
 
-**Files:** modify `Makefile`, `.github/workflows/fuzz.yml`, `.github/workflows/ci.yml`, `CONTRIBUTING.md`.
+**Files:** modify `Makefile`, `.github/workflows/fuzz.yml`, `CONTRIBUTING.md`.
 
 - [ ] `make fuzz` takes `FUZZ_SHARD=i/n` and runs every n-th target of the sorted list. Test that the 4 shards together list each target once.
-- [ ] `fuzz.yml` runs a matrix of 4 shards with `fail-fast: false`. A failure still uploads nothing.
-- [ ] Remove the `branches` filter from `pull_request` in `ci.yml`. The job keeps `contents: read` and uses no secrets.
+- [ ] `fuzz.yml` runs a matrix of 4 shards with `fail-fast: false`. A failure uploads nothing and prints only the package, target and result. Test this with a target that fails on purpose.
 - [ ] Run every existing target for 2 minutes locally, and fix what that finds.
 - [ ] `CONTRIBUTING.md`: how to run one target, and how to save an input that found a bug.
 
 ### Settings (owner approves each)
 
 - [ ] Secret scanning and push protection. Test keys in `testdata` may raise alerts; close them as "used in tests".
-- [ ] Immutable releases, before v1.2.0 is published.
-- [ ] After #96–#105 merge: require `test`, `lint` and CodeQL on `main`.
+- [ ] Approval for workflow runs from outside contributors.
+- [ ] After #96–#105 merge: require `test`, `lint` and CodeQL on `main`, with branches up to date.
+- [ ] Immutable releases, after a dry run and before v1.2.0 is published.
