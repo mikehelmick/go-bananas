@@ -4,9 +4,8 @@ on:
   push:
     branches:
     - main
+  # Every pull request, so stacked ones are checked too.
   pull_request:
-    branches:
-    - main
   schedule:
     - cron: '0 0 */1 * *'
   workflow_dispatch:
@@ -15,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: '${{ github.workflow }}-${{ github.head_ref || github.ref }}'
+  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
   cancel-in-progress: true
 
 jobs:
@@ -59,7 +58,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write # reviewdog github-pr-check reporter
     strategy:
       fail-fast: false
 
@@ -68,8 +66,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -94,21 +90,16 @@ jobs:
 
       - name: copyright-check
         shell: bash
-        env:
-          REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
         run: |-
-          set -eEu
-          set +o pipefail
+          set -eEuo pipefail
 
           # Require a copyright header with any plausible year — existing files
           # keep their original year; only the header's presence is enforced.
-          find . -type f -name '*.go' -exec awk 'FNR==1{if ($0!~"Copyright 20[0-9][0-9]" && $0!~"Code generated") print FILENAME ":1:missing copyright header";}' '{}' + | \
-          reviewdog -efm="%f:%l:%m" \
-            -name="copyright-check" \
-            -reporter="github-pr-check" \
-            -filter-mode="diff_context" \
-            -fail-on-error="true" \
-            -level="error"
+          missing="$(find . -type f -name '*.go' -exec awk 'FNR==1{if ($0!~"Copyright 20[0-9][0-9]" && $0!~"Code generated") print FILENAME ":1:missing copyright header";}' '{}' +)"
+          if [ -n "$missing" ]; then
+            echo "$missing"
+            exit 1
+          fi
 
       - name: generate-check
         shell: bash
@@ -119,16 +110,4 @@ jobs:
 
       - name: tab-check
         shell: bash
-        env:
-          REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
-        run: |-
-          set -eEu
-          set +o pipefail
-
-          make tabcheck | \
-          reviewdog -efm="%f:%l:%m" \
-            -name="tab-check" \
-            -reporter="github-pr-check" \
-            -filter-mode="diff_context" \
-            -fail-on-error="true" \
-            -level="error"
+        run: make tabcheck

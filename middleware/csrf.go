@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"net/http"
 
 	"github.com/gorilla/mux"
@@ -62,6 +63,14 @@ type Error string
 // Error implements the error interface.
 func (e Error) Error() string { return string(e) }
 
+// warnNilCrossOriginProtection logs a warning when [WithCrossOriginProtection]
+// was given nil, since the caller probably expects the check to be on.
+func warnNilCrossOriginProtection(logger *slog.Logger, cfg csrfConfig) {
+	if cfg.crossOriginNil {
+		logger.Warn("WithCrossOriginProtection was given nil; the cross-origin check is off")
+	}
+}
+
 // HandleCSRF manages per-request CSRF tokens. It reads (or generates and stores)
 // a token on the session, exposes masked token helpers on the template map
 // ("csrfToken", "csrfField", "csrfMeta", "csrfHeaderField", "csrfMetaTagName"),
@@ -76,6 +85,9 @@ func (e Error) Error() string { return string(e) }
 // gets 413 Request Entity Too Large, and the limit stays on the body the
 // handler sees. Multipart temporary files created while parsing are removed
 // when the request finishes.
+//
+// [WithCrossOriginProtection] adds a check of the browser's Sec-Fetch-Site and
+// Origin headers, which runs before the body is read.
 func HandleCSRF(h *render.Renderer, opts ...CSRFOption) mux.MiddlewareFunc {
 	cfg := csrfConfig{maxBodyBytes: DefaultCSRFMaxBodyBytes}
 	for _, opt := range opts {
@@ -83,6 +95,7 @@ func HandleCSRF(h *render.Renderer, opts ...CSRFOption) mux.MiddlewareFunc {
 			opt(&cfg)
 		}
 	}
+	warnNilCrossOriginProtection(logging.Named(logging.DefaultLogger(), "middleware.HandleCSRF"), cfg)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +147,18 @@ func HandleCSRF(h *render.Renderer, opts ...CSRFOption) mux.MiddlewareFunc {
 			if canSkipCSRFCheck(r) {
 				next.ServeHTTP(w, r)
 				return
+			}
+
+			// Refuse cross-origin requests before reading the body. The response is
+			// the one for a bad token, so it does not say which check failed.
+			if cfg.crossOrigin != nil {
+				if err := cfg.crossOrigin.Check(r); err != nil {
+					logger.Warn("cross-origin request rejected", "error", err,
+						"origin", r.Header.Get("Origin"),
+						"secFetchSite", r.Header.Get("Sec-Fetch-Site"))
+					response.Unauthorized(w, r, h)
+					return
+				}
 			}
 
 			// The token must come from the form, so cap the body before parsing

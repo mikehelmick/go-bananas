@@ -1,6 +1,6 @@
 ---
 name: go-bananas-secrets
-description: Use when configuring secret or key management in a go-bananas (github.com/mikehelmick/go-bananas) app — selecting/registering a secrets or keys provider, enabling an opt-in cloud provider (GCP), resolving secret:// config references, or sourcing session-cookie keys from a secret manager. Triggers on "go-bananas secrets", "add a KMS/secret provider", "cookie keys from a secret", "register secrets/gcp".
+description: Use when configuring secret or key management in a go-bananas (github.com/mikehelmick/go-bananas) app — selecting/registering a secrets or keys provider, enabling an opt-in cloud provider (GCP, AWS, Azure, Vault), encrypting or signing with a key manager, choosing post-quantum keys, resolving secret:// config references, or sourcing session-cookie keys from a secret manager. Triggers on "go-bananas secrets", "add a KMS/secret provider", "cookie keys from a secret", "register secrets/gcp", "sign with go-bananas keys", "ML-DSA", "Azure Key Vault login".
 ---
 
 # Secrets & keys in go-bananas
@@ -85,15 +85,64 @@ what the `EntropyFunc` returns; that is the only way to revoke cookie sessions.
 See `examples/ssr-oidc/main.go` for an end-to-end example that generates and
 persists the key on first run.
 
+## Encrypt and sign
+
+```go
+sig, err := keys.Sign(signer, msg)                    // the message, not a digest
+err = keys.Verify(pub, keys.ECDSAP256, msg, sig)      // algorithm from your config
+```
+
+Use these (v1.2+) instead of `signer.Sign` and `ecdsa.Verify*`: they hash as the
+key needs. An ECDSA signer takes a digest, not the message. Never take the algorithm from the key or the data.
+
+- **Moving to another encryption key:** `keys.DecryptAny(ctx, km, ciphertext, aad, try...)`
+  tries up to 8 `keys.DecryptKey` values, newest first, and returns the ID that
+  worked. Key IDs come from configuration, never from the data. Set `NoAAD: true`
+  only on an old key whose data was written without AAD. With AAD, it skips a key
+  unless the manager confirms that the key checks AAD (`keys.AADBinder`), so a type
+  that wraps a manager must forward `BindsAAD`.
+- **Post-quantum keys are opt-in per key.** `CreateSigningKey` still makes ECDSA
+  P-256.
+
+  | Provider | Quantum-safe encryption | ML-DSA signing |
+  |---|---|---|
+  | `FILESYSTEM` | yes | `CreateSigningKeyWithAlgorithm`, then `CreateKeyVersion` |
+  | GCP | yes (symmetric keys) | `CreateSigningKeyWithAlgorithm`, software keys only: needs `CreateHSMKeys: false` |
+  | AWS | yes (symmetric keys) | create an `ML_DSA_65` key in AWS; `NewSigner` detects it |
+  | Azure | AES keys (`oct-HSM`, Premium vault), not RSA | no, ECDSA only |
+  | Vault | yes | no, ECDSA only |
+
+  Use `keys.MLDSA65`. Its signatures are 3309 bytes, against about 72 for ECDSA.
+  To move an app that is already in production, follow the `go-bananas-upgrade`
+  skill: every instance must run v1.2.0 before the first new key exists.
+
 ## Provider behavior to know (v1.1+)
 
 - **Vault secrets** without `?version=N` read the **latest** version (it was
   version 1 before v1.1). Pin `?version=1` to keep the old value.
 - **Vault signing** pins `key_version` to the signer's version. Key IDs are
   `name/N` (`name@N` still parses); versions must be numeric.
-- **Azure Key Vault keys:** `Encrypt` with non-empty AAD returns an error (the
-  service has no AAD); `Decrypt` ignores AAD and logs a warning once. Key IDs are
-  `VAULT/KEY/VERSION`. Vault names must match `^[A-Za-z0-9-]{3,24}$`.
+- **Vault encryption** binds AAD only for transit keys created with
+  `derived=true`. For any other key, Vault ignores the AAD without an error. Check
+  with `vault read -field=derived transit/keys/NAME`. `DecryptAny` with AAD needs
+  the `read` capability on that path.
+- **Azure Key Vault keys:** key IDs are `VAULT/KEY/VERSION`, and vault names must
+  match `^[A-Za-z0-9-]{3,24}$`.
+  - RSA keys: `Encrypt` with non-empty AAD returns an error (RSA has no AAD);
+    `Decrypt` ignores AAD and logs a warning once. From v1.2, `Encrypt` also logs
+    a one-time warning that recommends an AES key.
+  - AES keys (v1.2+) use AES-256-GCM and check AAD. They need an explicit version
+    and the key `get` permission. Replace a version well before 2^32 encryptions.
+- **Azure login** (keys and secrets) uses the first of these that is configured:
+  client secret (`AZURE_CLIENT_SECRET`), PKCS#12 certificate
+  (`AZURE_CERTIFICATE_PATH`), username and password, then managed identity, where
+  `AZURE_CLIENT_ID` picks a user-assigned one. The first three need
+  `AZURE_CLIENT_ID`; set `AZURE_TENANT_ID` too. From v1.2:
+  - Workload identity needs `AZURE_USE_WORKLOAD_IDENTITY=true`, `AZURE_TENANT_ID`,
+    `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE`, and no other credential.
+  - Managed identity on Service Fabric or Azure Arc, and any cloud but the public
+    one, is an error at startup.
+  - Errors carry the status and code only, and don't unwrap to Azure SDK types.
 - **`WrapCacher`** shares one fetch per secret, detached from the caller's
   cancellation and bounded at 30 s.
 

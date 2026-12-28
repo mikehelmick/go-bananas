@@ -75,6 +75,11 @@ Things to get right:
   session when the response starts, so deleting flow state in a `defer` (which
   runs after the response is written) never reaches the cookie, and a failed
   callback could be retried with the same state.
+- **`response_mode=form_post` needs its own subrouter.** The provider posts without
+  a CSRF token, so `HandleCSRF` refuses it. See
+  [Callbacks from an identity provider](sessions-and-csrf#callbacks-from-an-identity-provider).
+- **Sign-in in a pop-up** is affected by the opener policy. See
+  [Isolation headers](middleware-chain#isolation-headers).
 - **Only trust verified emails.** If you authorize by email address, require the
   `email_verified` claim to be the JSON boolean `true`. Better still, key grants
   on the subject (`sub`).

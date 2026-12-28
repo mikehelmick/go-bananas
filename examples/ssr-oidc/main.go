@@ -63,6 +63,9 @@ var assets embed.FS
 const csp = "default-src 'self'; script-src 'self' 'nonce-{{nonce}}'; " +
 	"style-src 'self'; object-src 'none'; frame-ancestors 'none'"
 
+// permissionsPolicy turns off the browser features that no page here uses.
+const permissionsPolicy = "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -274,7 +277,8 @@ func (a *app) router() http.Handler {
 		resetSession(r)
 		response.SeeOther(w, r, "/")
 	}))
-	pages.Use(middleware.HandleCSRF(a.renderer))
+	pages.Use(middleware.HandleCSRF(a.renderer,
+		middleware.WithCrossOriginProtection(a.crossOriginProtection())))
 	pages.Use(middleware.PopulateTemplateVariables(middleware.TemplateConfig{
 		ServerName:     "go-bananas",
 		ServerEndpoint: a.serverEndpoint,
@@ -334,15 +338,19 @@ func (a *app) router() http.Handler {
 	return r
 }
 
-// secureOptions pins SecureHeaders to the configured hosts outside dev mode: a
-// request whose Host is not in ALLOWED_HOSTS gets 400, and HTTPS redirects go
-// to SERVER_ENDPOINT's host rather than the request's. Dev mode accepts any
-// host.
+// secureOptions isolates the app's windows from other origins, turns off unused
+// browser features and, outside dev mode, pins SecureHeaders to the configured
+// hosts: a request whose Host is not in ALLOWED_HOSTS gets 400, and HTTPS
+// redirects go to SERVER_ENDPOINT's host rather than the request's. Dev mode
+// accepts any host.
 func (a *app) secureOptions() []middleware.SecureOption {
-	if a.devMode {
-		return nil
+	opts := []middleware.SecureOption{
+		middleware.WithCrossOriginOpenerPolicy("same-origin"),
+		middleware.WithPermissionsPolicy(permissionsPolicy),
 	}
-	var opts []middleware.SecureOption
+	if a.devMode {
+		return opts
+	}
 	if len(a.allowedHosts) > 0 {
 		opts = append(opts, middleware.WithAllowedHosts(a.allowedHosts...))
 	}
@@ -350,6 +358,23 @@ func (a *app) secureOptions() []middleware.SecureOption {
 		opts = append(opts, middleware.WithSSLHost(host))
 	}
 	return opts
+}
+
+// crossOriginProtection refuses POSTs that another origin sends, including a
+// subdomain. It trusts SERVER_ENDPOINT, the app's own origin, for browsers that
+// send no Sec-Fetch-Site: behind a proxy that changes Host, their Origin header
+// does not match it. Never add another party's origin here, since that exempts
+// it on every route.
+func (a *app) crossOriginProtection() *http.CrossOriginProtection {
+	p := http.NewCrossOriginProtection()
+	u, err := url.Parse(a.serverEndpoint)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return p // warnHostPinning reports a missing scheme
+	}
+	if err := p.AddTrustedOrigin(u.Scheme + "://" + u.Host); err != nil {
+		logging.DefaultLogger().Warn("SERVER_ENDPOINT is not a trusted origin", "error", err)
+	}
+	return p
 }
 
 // sslHost returns SERVER_ENDPOINT's host, or "" when it has none (unset,
@@ -447,8 +472,11 @@ func (a *app) handleAdmin(w http.ResponseWriter, r *http.Request) {
 // messageForm is the home page's contact form. The "form" tags drive binding
 // (and become the keys of any validation Errors); the "validate" tags drive
 // declarative validation via form.Bind.
+//
+// Name goes into a flash message, and so into the session cookie, which holds
+// about 4 KB. Its limit keeps the cookie small enough to save.
 type messageForm struct {
-	Name    string `form:"name"    validate:"required"`
+	Name    string `form:"name"    validate:"required,max=100"`
 	Email   string `form:"email"   validate:"required,email"`
 	Message string `form:"message" validate:"required,min=3"`
 }

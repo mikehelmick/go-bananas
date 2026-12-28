@@ -1,0 +1,279 @@
+[
+  {
+    "operation": "encrypt",
+    "input": "d3JpdHRlbiBieSB2MS4x",
+    "result": "oCxt+TSwUQB1q+5couazmZdG1qsaQ2imU22iFe/QZwFhMZ3l4CK83Y7Eyj3wygzk38XopBxnl+nPYiLk9v624Wukztyu+1V7HTeQ25LrFqaT0+783tBPApNYM+cOF9s1vtOeCsIumPNLmdT8NB+sv5fygLMTZHwGobTSLT8hmbI3qVhByIv0w9wWalIRdCi+ZDGbq0sOK2Rvte9mkMz8oE8dtWYQY+tHhckC/ehl11dv7tZMMBWNusgrYv1Eeqt5Cu1hvn5/rgTqi9X3pcLR+9mwsL3t8mY4Lrqje/VVL2zg8qbRsA42XyiHSS2bF5w8oY5w4EGufSHSE99BVpfq2A==",
+    "exchanges": [
+      {
+        "method": "POST",
+        "path": "/keys/rsa/v1/encrypt",
+        "query": "api-version=7.0",
+        "request": {
+          "alg": "RSA-OAEP-256",
+          "value": "d3JpdHRlbiBieSB2MS4x"
+        },
+        "status": 200,
+        "response": {
+          "kid": "https://myvault.vault.azure.net/keys/rsa/v1",
+          "value": "oCxt-TSwUQB1q-5couazmZdG1qsaQ2imU22iFe_QZwFhMZ3l4CK83Y7Eyj3wygzk38XopBxnl-nPYiLk9v624Wukztyu-1V7HTeQ25LrFqaT0-783tBPApNYM-cOF9s1vtOeCsIumPNLmdT8NB-sv5fygLMTZHwGobTSLT8hmbI3qVhByIv0w9wWalIRdCi-ZDGbq0sOK2Rvte9mkMz8oE8dtWYQY-tHhckC_ehl11dv7tZMMBWNusgrYv1Eeqt5Cu1hvn5_rgTqi9X3pcLR-9mwsL3t8mY4Lrqje_VVL2zg8qbRsA42XyiHSS2bF5w8oY5w4EGufSHSE99BVpfq2A"
+        }
+      }
+    ]
+  },
+  {
+    "operation": "decrypt",
+    "input": "oCxt+TSwUQB1q+5couazmZdG1qsaQ2imU22iFe/QZwFhMZ3l4CK83Y7Eyj3wygzk38XopBxnl+nPYiLk9v624Wukztyu+1V7HTeQ25LrFqaT0+783tBPApNYM+cOF9s1vtOeCsIumPNLmdT8NB+sv5fygLMTZHwGobTSLT8hmbI3qVhByIv0w9wWalIRdCi+ZDGbq0sOK2Rvte9mkMz8oE8dtWYQY+tHhckC/ehl11dv7tZMMBWNusgrYv1Eeqt5Cu1hvn5/rgTqi9X3pcLR+9mwsL3t8mY4Lrqje/VVL2zg8qbRsA42XyiHSS2bF5w8oY5w4EGufSHSE99BVpfq2A==",
+    "result": "d3JpdHRlbiBieSB2MS4x",
+    "exchanges": [
+      {
+        "method": "POST",
+        "path": "/keys/rsa/v1/decrypt",
+        "query": "api-version=7.0",
+        "request": {
+          "alg": "RSA-OAEP-256",
+          "value": "oCxt-TSwUQB1q-5couazmZdG1qsaQ2imU22iFe_QZwFhMZ3l4CK83Y7Eyj3wygzk38XopBxnl-nPYiLk9v624Wukztyu-1V7HTeQ25LrFqaT0-783tBPApNYM-cOF9s1vtOeCsIumPNLmdT8NB-sv5fygLMTZHwGobTSLT8hmbI3qVhByIv0w9wWalIRdCi-ZDGbq0sOK2Rvte9mkMz8oE8dtWYQY-tHhckC_ehl11dv7tZMMBWNusgrYv1Eeqt5Cu1hvn5_rgTqi9X3pcLR-9mwsL3t8mY4Lrqje_VVL2zg8qbRsA42XyiHSS2bF5w8oY5w4EGufSHSE99BVpfq2A=="
+        },
+        "status": 200,
+        "response": {
+          "kid": "https://myvault.vault.azure.net/keys/rsa/v1",
+          "value": "d3JpdHRlbiBieSB2MS4x"
+        }
+      }
+    ]
+  },
+  {
+    "operation": "encrypt",
+    "result": "deU+B5309MmqEoTBaS6EvaFE1aedKBfVlgP2KqFLcyX5wYWjpOJE/LOL+DOz2ID1ALEipjAIW0wUfXfYxnzgDypPfbfWKCqhpzV8HiVGgrH1OqN/2+xmKohDsuUcIflbmaOrePz1J0wSRze3FhYeJ7uWaLvWzREp1cKk6ZALIe+9Y0gC7paoFn62YD0+AUVEk9i4DXsWlqiBkIQIGMtpfQUvzeAZ6SX2fv3VUQiGnF/H/xSk6Dkp4YCzPFsX6Y3zYmAWczyg9HS6D00iw7bsFWxgEWRRvMFKugpkmzN5mYTT12kpNWX2B7Ow8/ZZ9s53ncXnL6AqGikqTHoTbSnszQ==",
+    "exchanges": [
+      {
+        "method": "POST",
+        "path": "/keys/rsa/v1/encrypt",
+        "query": "api-version=7.0",
+        "request": {
+          "alg": "RSA-OAEP-256",
+          "value": ""
+        },
+        "status": 200,
+        "response": {
+          "kid": "https://myvault.vault.azure.net/keys/rsa/v1",
+          "value": "deU-B5309MmqEoTBaS6EvaFE1aedKBfVlgP2KqFLcyX5wYWjpOJE_LOL-DOz2ID1ALEipjAIW0wUfXfYxnzgDypPfbfWKCqhpzV8HiVGgrH1OqN_2-xmKohDsuUcIflbmaOrePz1J0wSRze3FhYeJ7uWaLvWzREp1cKk6ZALIe-9Y0gC7paoFn62YD0-AUVEk9i4DXsWlqiBkIQIGMtpfQUvzeAZ6SX2fv3VUQiGnF_H_xSk6Dkp4YCzPFsX6Y3zYmAWczyg9HS6D00iw7bsFWxgEWRRvMFKugpkmzN5mYTT12kpNWX2B7Ow8_ZZ9s53ncXnL6AqGikqTHoTbSnszQ"
+        }
+      }
+    ]
+  },
+  {
+    "operation": "decrypt",
+    "input": "deU+B5309MmqEoTBaS6EvaFE1aedKBfVlgP2KqFLcyX5wYWjpOJE/LOL+DOz2ID1ALEipjAIW0wUfXfYxnzgDypPfbfWKCqhpzV8HiVGgrH1OqN/2+xmKohDsuUcIflbmaOrePz1J0wSRze3FhYeJ7uWaLvWzREp1cKk6ZALIe+9Y0gC7paoFn62YD0+AUVEk9i4DXsWlqiBkIQIGMtpfQUvzeAZ6SX2fv3VUQiGnF/H/xSk6Dkp4YCzPFsX6Y3zYmAWczyg9HS6D00iw7bsFWxgEWRRvMFKugpkmzN5mYTT12kpNWX2B7Ow8/ZZ9s53ncXnL6AqGikqTHoTbSnszQ==",
+    "result": "",
+    "exchanges": [
+      {
+        "method": "POST",
+        "path": "/keys/rsa/v1/decrypt",
+        "query": "api-version=7.0",
+        "request": {
+          "alg": "RSA-OAEP-256",
+          "value": "deU-B5309MmqEoTBaS6EvaFE1aedKBfVlgP2KqFLcyX5wYWjpOJE_LOL-DOz2ID1ALEipjAIW0wUfXfYxnzgDypPfbfWKCqhpzV8HiVGgrH1OqN_2-xmKohDsuUcIflbmaOrePz1J0wSRze3FhYeJ7uWaLvWzREp1cKk6ZALIe-9Y0gC7paoFn62YD0-AUVEk9i4DXsWlqiBkIQIGMtpfQUvzeAZ6SX2fv3VUQiGnF_H_xSk6Dkp4YCzPFsX6Y3zYmAWczyg9HS6D00iw7bsFWxgEWRRvMFKugpkmzN5mYTT12kpNWX2B7Ow8_ZZ9s53ncXnL6AqGikqTHoTbSnszQ=="
+        },
+        "status": 200,
+        "response": {
+          "kid": "https://myvault.vault.azure.net/keys/rsa/v1",
+          "value": ""
+        }
+      }
+    ]
+  },
+  {
+    "operation": "encrypt-latest",
+    "input": "d3JpdHRlbiBieSB2MS4x",
+    "result": "a46lDiamAksUkHv1H0aPQEl+67RHf7JG3I1z2Bgt5Ob7FdOHHP3jZpe89BWDy2ELI0HwPbZNvw5p+Fxc5NnKuL4srYRh+RatnUFLU406BEa0ugyGzAUFUXE0ec4I+gc0qPTDf72cui7GYYRRKSeHu1ImP21nmWJAVXXe77gOCVKJWra71th+4903jPxLV/pivjk6x5AbIUPC24QmpfrdkI46yysn6RsEAmrEH94jikqMaqMZqE7QVGuQ6QNiMgJebupa40O7utBtvkLuaO+B95+dxa4T7z323VrUNkNI7mvmHIjGN04RcnddP9i9oR+D4PrqnZfFAPydElszZ1fzwA==",
+    "exchanges": [
+      {
+        "method": "POST",
+        "path": "/keys/rsa//encrypt",
+        "query": "api-version=7.0",
+        "request": {
+          "alg": "RSA-OAEP-256",
+          "value": "d3JpdHRlbiBieSB2MS4x"
+        },
+        "status": 200,
+        "response": {
+          "kid": "https://myvault.vault.azure.net/keys/rsa/v1",
+          "value": "a46lDiamAksUkHv1H0aPQEl-67RHf7JG3I1z2Bgt5Ob7FdOHHP3jZpe89BWDy2ELI0HwPbZNvw5p-Fxc5NnKuL4srYRh-RatnUFLU406BEa0ugyGzAUFUXE0ec4I-gc0qPTDf72cui7GYYRRKSeHu1ImP21nmWJAVXXe77gOCVKJWra71th-4903jPxLV_pivjk6x5AbIUPC24QmpfrdkI46yysn6RsEAmrEH94jikqMaqMZqE7QVGuQ6QNiMgJebupa40O7utBtvkLuaO-B95-dxa4T7z323VrUNkNI7mvmHIjGN04RcnddP9i9oR-D4PrqnZfFAPydElszZ1fzwA"
+        }
+      }
+    ]
+  },
+  {
+    "operation": "get-key",
+    "result": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPI67DEIJxygFhthvj3+V1RbJ6UkAVMpBfT/y4X6tjm7wvse4fw3pbhxvj3Ezy+coZJloxgzzzWHT1zJMry9F3w==",
+    "exchanges": [
+      {
+        "method": "GET",
+        "path": "/keys/signer/v1",
+        "query": "api-version=7.0",
+        "status": 200,
+        "response": {
+          "key": {
+            "kid": "https://myvault.vault.azure.net/keys/signer/v1",
+            "kty": "EC",
+            "key_ops": [
+              "sign",
+              "verify"
+            ],
+            "crv": "P-256",
+            "x": "PI67DEIJxygFhthvj3-V1RbJ6UkAVMpBfT_y4X6tjm4",
+            "y": "8L7HuH8N6W4cb49xM8vnKGSZaMYM881h09cyTK8vRd8"
+          },
+          "attributes": {
+            "enabled": true,
+            "created": 1700000100,
+            "updated": 1700000100
+          }
+        }
+      }
+    ]
+  },
+  {
+    "operation": "sign",
+    "input": "1++xorlEYsgsRgLSVcW5bL8iYttyly90b067/uH3nh8=",
+    "result": "MEYCIQCkoXkF26Of/pRRh8KavZ07rF8MUGyXacPj+oswPojVdwIhAOgg8N/xF2kj896TfzTQYZ3AZIz93XnszLOYJQgEMj5h",
+    "exchanges": [
+      {
+        "method": "POST",
+        "path": "/keys/signer/v1/sign",
+        "query": "api-version=7.0",
+        "request": {
+          "alg": "ES256",
+          "value": "1--xorlEYsgsRgLSVcW5bL8iYttyly90b067_uH3nh8"
+        },
+        "status": 200,
+        "response": {
+          "kid": "https://myvault.vault.azure.net/keys/signer/v1",
+          "value": "pKF5Bdujn_6UUYfCmr2dO6xfDFBsl2nD4_qLMD6I1XfoIPDf8RdpI_Pek3800GGdwGSM_d157MyzmCUIBDI-YQ"
+        }
+      }
+    ]
+  },
+  {
+    "operation": "list-versions",
+    "result": "bXl2YXVsdC9zaWduZXIvdjJAMTcwMDAwMDIwMCxteXZhdWx0L3NpZ25lci92MUAxNzAwMDAwMTAw",
+    "exchanges": [
+      {
+        "method": "GET",
+        "path": "/keys/signer/versions",
+        "query": "api-version=7.0\u0026maxresults=25",
+        "status": 200,
+        "response": {
+          "value": [
+            {
+              "kid": "https://myvault.vault.azure.net/keys/signer/v1",
+              "attributes": {
+                "enabled": true,
+                "created": 1700000100
+              }
+            }
+          ],
+          "nextLink": "https://myvault.vault.azure.net:443/keys/signer/versions?api-version=7.0\u0026$skiptoken=page2\u0026maxresults=25"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/keys/signer/versions",
+        "query": "%24skiptoken=page2\u0026api-version=7.0\u0026maxresults=25",
+        "status": 200,
+        "response": {
+          "value": [
+            {
+              "kid": "https://myvault.vault.azure.net/keys/signer/v2",
+              "attributes": {
+                "enabled": true,
+                "created": 1700000200
+              }
+            }
+          ],
+          "nextLink": null
+        }
+      }
+    ]
+  },
+  {
+    "operation": "create-key",
+    "result": "bXl2YXVsdC9uZXcvdjE=",
+    "exchanges": [
+      {
+        "method": "GET",
+        "path": "/keys/new/",
+        "query": "api-version=7.0",
+        "status": 404,
+        "response": {
+          "error": {
+            "code": "KeyNotFound",
+            "message": "A key with (name/id) new was not found in this key vault."
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/keys/new/create",
+        "query": "api-version=7.0",
+        "request": {
+          "crv": "P-256",
+          "key_ops": [
+            "sign",
+            "verify"
+          ],
+          "kty": "EC"
+        },
+        "status": 200,
+        "response": {
+          "key": {
+            "kid": "https://myvault.vault.azure.net/keys/new/v1",
+            "kty": "EC",
+            "key_ops": [
+              "sign",
+              "verify"
+            ],
+            "crv": "P-256",
+            "x": "PI67DEIJxygFhthvj3-V1RbJ6UkAVMpBfT_y4X6tjm4",
+            "y": "8L7HuH8N6W4cb49xM8vnKGSZaMYM881h09cyTK8vRd8"
+          },
+          "attributes": {
+            "enabled": true,
+            "created": 1700000000,
+            "updated": 1700000000
+          }
+        }
+      }
+    ]
+  },
+  {
+    "operation": "create-existing-key",
+    "result": "bXl2YXVsdC9zaWduZXI=",
+    "exchanges": [
+      {
+        "method": "GET",
+        "path": "/keys/signer/",
+        "query": "api-version=7.0",
+        "status": 200,
+        "response": {
+          "key": {
+            "kid": "https://myvault.vault.azure.net/keys/signer/v1",
+            "kty": "EC",
+            "key_ops": [
+              "sign",
+              "verify"
+            ],
+            "crv": "P-256",
+            "x": "PI67DEIJxygFhthvj3-V1RbJ6UkAVMpBfT_y4X6tjm4",
+            "y": "8L7HuH8N6W4cb49xM8vnKGSZaMYM881h09cyTK8vRd8"
+          },
+          "attributes": {
+            "enabled": true,
+            "created": 1700000100,
+            "updated": 1700000100
+          }
+        }
+      }
+    ]
+  }
+]

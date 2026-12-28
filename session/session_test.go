@@ -178,3 +178,23 @@ func TestNilSessionSafety(t *testing.T) {
 		t.Error("Flash(nil) should return a usable flash")
 	}
 }
+
+// TestStoreNilValues checks that every store works on a session whose value map
+// was never created, as in a session that the app builds itself.
+func TestStoreNilValues(t *testing.T) {
+	t.Parallel()
+
+	for name, store := range map[string]func(*sessions.Session){
+		"csrf":         func(s *sessions.Session) { StoreCSRFToken(s, []byte("token")) },
+		"lastActivity": func(s *sessions.Session) { StoreLastActivity(s, time.Unix(1, 0)) },
+		"createdAt":    func(s *sessions.Session) { StoreCreatedAt(s, time.Unix(1, 0)) },
+		"nonce":        func(s *sessions.Session) { StoreNonce(s, "nonce") },
+		"region":       func(s *sessions.Session) { StoreRegion(s, "region") },
+	} {
+		s := &sessions.Session{}
+		store(s)
+		if len(s.Values) != 1 {
+			t.Errorf("%s: session has %d values, want 1", name, len(s.Values))
+		}
+	}
+}

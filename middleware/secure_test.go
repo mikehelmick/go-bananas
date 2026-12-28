@@ -17,6 +17,7 @@ package middleware
 import (
 	"bytes"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -206,4 +207,55 @@ func TestSecureHeadersAllowedHosts(t *testing.T) {
 			t.Errorf("Location host = %q, want victim", got)
 		}
 	})
+}
+
+// TestSecureHeadersIsolation checks that each isolation header is sent as given
+// and only if its option has a value, in both modes. The exact header set also
+// shows that an app without the options sends what it did before.
+func TestSecureHeadersIsolation(t *testing.T) {
+	t.Parallel()
+
+	const (
+		coop = "Cross-Origin-Opener-Policy"
+		pp   = "Permissions-Policy"
+	)
+	defaults := map[string]string{
+		"Referrer-Policy":           "strict-origin-when-cross-origin",
+		"Strict-Transport-Security": "max-age=315360000; includeSubDomains",
+		"X-Content-Type-Options":    "nosniff",
+		"X-Frame-Options":           "DENY",
+	}
+
+	for _, tc := range []struct {
+		name string
+		opts []SecureOption
+		want map[string]string
+	}{
+		{name: "no_options"},
+		{name: "empty_values", opts: []SecureOption{WithCrossOriginOpenerPolicy(""), WithPermissionsPolicy("")}},
+		{name: "opener_policy", opts: []SecureOption{WithCrossOriginOpenerPolicy("same-origin")}, want: map[string]string{coop: "same-origin"}},
+		{name: "permissions_policy", opts: []SecureOption{WithPermissionsPolicy("camera=(), geolocation=()")}, want: map[string]string{pp: "camera=(), geolocation=()"}},
+		{name: "last_value_wins", opts: []SecureOption{WithCrossOriginOpenerPolicy("same-origin"), WithCrossOriginOpenerPolicy("")}},
+	} {
+		for _, devMode := range []bool{false, true} {
+			r := httptest.NewRequest(http.MethodGet, "http://victim/", nil)
+			r.Header.Set("X-Forwarded-Proto", "https")
+			w := httptest.NewRecorder()
+			SecureHeaders(devMode, ServerTypeHTML, tc.opts...)(
+				http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(w, r)
+
+			want := maps.Clone(defaults)
+			if devMode {
+				delete(want, "Strict-Transport-Security")
+			}
+			maps.Copy(want, tc.want)
+			got := map[string]string{}
+			for k, v := range w.Header() {
+				got[k] = strings.Join(v, "|")
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("%s, dev mode %v: headers = %v, want %v", tc.name, devMode, got, want)
+			}
+		}
+	}
 }

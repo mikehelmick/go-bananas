@@ -1,0 +1,4 @@
+go test fuzz v1
+byte('\x81')
+uint16(100)
+[]byte("\"Q0FOQVJZIWM0ZjFkMCFwbGFpbnRleHQ=\"")

@@ -24,15 +24,54 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/Azure/azure-sdk-for-go/services/keyvault/v7.0/keyvault"
-	"github.com/Azure/go-autorest/autorest"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 	"github.com/mikehelmick/go-bananas/logging"
 )
 
-// fakeKeyVault returns a KeyVault whose client answers every request with
-// body (HTTP 200) and records the requested hosts, so no network or
-// credentials are needed.
+// fakeCredential returns a fixed token.
+type fakeCredential struct{}
+
+func (fakeCredential) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	return azcore.AccessToken{Token: "test-token", ExpiresOn: time.Now().Add(time.Hour)}, nil
+}
+
+// transportFunc is a [policy.Transporter] that answers requests in memory.
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
+
+// fakeTransport answers requests with do, after the authentication challenge
+// Key Vault sends to a request without a token. do sees only requests with one.
+func fakeTransport(do func(*http.Request) (status int, body string)) policy.Transporter {
+	return transportFunc(func(r *http.Request) (*http.Response, error) {
+		resp := &http.Response{Header: http.Header{"Content-Type": {"application/json"}}, Request: r}
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			resp.StatusCode = http.StatusUnauthorized
+			resp.Header.Set("WWW-Authenticate", `Bearer authorization="https://login.microsoftonline.com/tenant", resource="https://vault.azure.net"`)
+			resp.Body = http.NoBody
+			return resp, nil
+		}
+		status, body := do(r)
+		resp.StatusCode = status
+		resp.Body = io.NopCloser(strings.NewReader(body))
+		return resp, nil
+	})
+}
+
+// newFakeKeyVault returns a KeyVault that sends its requests to transport, so
+// no network or credentials are needed. It does not retry, which takes seconds.
+func newFakeKeyVault(transport policy.Transporter) *KeyVault {
+	return newKeyVault(fakeCredential{}, azkeys.ClientOptions{
+		ClientOptions: azcore.ClientOptions{Transport: transport, Retry: policy.RetryOptions{MaxRetries: -1}},
+	})
+}
+
+// fakeKeyVault returns a KeyVault that gets body (HTTP 200) for every request,
+// and a function returning the hosts requested so far.
 func fakeKeyVault(t *testing.T, body string) (*KeyVault, func() []string) {
 	t.Helper()
 	return fakeKeyVaultFunc(t, func(*http.Request) string { return body })
@@ -45,19 +84,14 @@ func fakeKeyVaultFunc(t *testing.T, bodyFn func(*http.Request) string) (*KeyVaul
 	var mu sync.Mutex
 	var hosts []string
 
-	client := keyvault.New()
-	client.Sender = autorest.SenderFunc(func(r *http.Request) (*http.Response, error) {
+	transport := fakeTransport(func(r *http.Request) (int, string) { return http.StatusOK, bodyFn(r) })
+	kv := newFakeKeyVault(transportFunc(func(r *http.Request) (*http.Response, error) {
 		mu.Lock()
 		hosts = append(hosts, r.URL.Host)
 		mu.Unlock()
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": {"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(bodyFn(r))),
-			Request:    r,
-		}, nil
-	})
-	return &KeyVault{client: &client}, func() []string {
+		return transport.Do(r)
+	}))
+	return kv, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), hosts...)
@@ -67,7 +101,8 @@ func fakeKeyVaultFunc(t *testing.T, bodyFn func(*http.Request) string) (*KeyVaul
 func TestEncryptRejectsAAD(t *testing.T) {
 	t.Parallel()
 
-	_, err := (&KeyVault{}).Encrypt(t.Context(), "v/k/1", []byte("p"), []byte("x"))
+	kv, _ := fakeKeyVault(t, keyBundle("/keys/k/1", "RSA", 0))
+	_, err := kv.Encrypt(t.Context(), "myvault/k/1", []byte("p"), []byte("x"))
 	if err == nil || !strings.Contains(err.Error(), "does not support additional authenticated data") {
 		t.Fatalf("Encrypt with AAD = %v, want AAD error", err)
 	}
@@ -77,7 +112,12 @@ func TestDecryptWarnsOnAAD(t *testing.T) {
 	t.Parallel()
 
 	result := base64.RawURLEncoding.EncodeToString([]byte("hello"))
-	kv, _ := fakeKeyVault(t, `{"kid":"https://myvault.vault.azure.net/keys/k/1","value":"`+result+`"}`)
+	kv, _ := fakeKeyVaultFunc(t, func(r *http.Request) string {
+		if r.Method == http.MethodGet {
+			return keyBundle("/keys/k/1", "RSA", 0)
+		}
+		return `{"kid":"https://myvault.vault.azure.net/keys/k/1","value":"` + result + `"}`
+	})
 
 	var buf bytes.Buffer
 	ctx := logging.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)))

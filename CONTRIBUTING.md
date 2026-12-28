@@ -42,6 +42,21 @@ go run .           # then open http://localhost:8080
    dependencies — verify with `go list -deps ./secrets`.
 5. **Fill in the PR template**, including the release note block.
 
+## Fuzzing
+
+Code that reads input from outside has fuzz targets in its package's
+`fuzz_test.go`. `make test` runs their seeds; `make fuzz` fuzzes each one for 30
+seconds. To run one target for longer:
+
+```bash
+make fuzz FUZZ_FILTER='middleware FuzzCSP$' FUZZTIME=5m
+```
+
+When a target fails, Go saves the input under `testdata/fuzz/`. If the bug could
+affect security, don't commit the input or open an issue: report it as described
+in [SECURITY.md](SECURITY.md). Otherwise, reduce the input to the smallest case
+that still fails, give the file a descriptive name, and commit it with the fix.
+
 ## Working on the documentation site
 
 The docs live in [`docs/`](./docs) (Hugo + Docsy via Hugo Modules) and deploy

@@ -15,10 +15,14 @@
 package vault
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -163,5 +167,89 @@ func TestSigningKeyVersionsRoundTrip(t *testing.T) {
 	}
 	if id != "k/3" {
 		t.Errorf("CreateKeyVersion = %q, want newest %q", id, "k/3")
+	}
+}
+
+func TestSignBadSignature(t *testing.T) {
+	t.Parallel()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("message"))
+	good, err := key.Sign(rand.Reader, digest[:], crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSig, err := other.Sign(rand.Reader, digest[:], crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrupted := append([]byte(nil), good...)
+	corrupted[len(corrupted)-1] ^= 1
+
+	for name, tc := range map[string]struct {
+		sig []byte
+		ok  bool
+	}{
+		"good":        {good, true},
+		"corrupted":   {corrupted, false},
+		"empty":       {nil, false},
+		"another key": {otherSig, false},
+	} {
+		body := `{"data":{"signature":"vault:v1:` + base64.StdEncoding.EncodeToString(tc.sig) + `"}}`
+		s := &Signer{client: replyingVault(t, http.StatusOK, body).client, name: "k", version: "1", publicKey: key.Public()}
+		sig, err := s.Sign(rand.Reader, digest[:], crypto.SHA256)
+		if tc.ok && (err != nil || !bytes.Equal(sig, tc.sig)) {
+			t.Errorf("%s: Sign = %x, %v; want %x", name, sig, err, tc.sig)
+		}
+		if !tc.ok && (err == nil || sig != nil || !strings.Contains(err.Error(), "does not verify")) {
+			t.Errorf("%s: Sign = %x, %v; want a verification failure", name, sig, err)
+		}
+	}
+}
+
+// TestSignAcceptsLongerDigests checks that SHA-384 and SHA-512 digests, which
+// earlier releases signed, still work.
+func TestSignAcceptsLongerDigests(t *testing.T) {
+	t.Parallel()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+		digest := make([]byte, h.Size())
+		_, _ = rand.Read(digest)
+		want, err := ecdsa.SignASN1(rand.Reader, key, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"data":{"signature":"vault:v1:` + base64.StdEncoding.EncodeToString(want) + `"}}`
+		s := &Signer{client: replyingVault(t, http.StatusOK, body).client, name: "k", version: "1", publicKey: &key.PublicKey}
+		got, err := s.Sign(rand.Reader, digest, h)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("Sign of a %v digest = %x, %v; want %x", h, got, err, want)
+		}
+	}
+}
+
+// TestSignChecksHashLength checks that an input that is as long as some digest,
+// but not as the digest that the options name, is refused.
+func TestSignChecksHashLength(t *testing.T) {
+	t.Parallel()
+
+	client := replyingVault(t, http.StatusOK, `{"data":{"signature":"vault:v1:AAAA"}}`).client
+	s := &Signer{client: client, name: "k", version: "1"}
+	for _, n := range []int{48, 64} {
+		sig, err := s.Sign(rand.Reader, make([]byte, n), crypto.SHA256)
+		if err == nil || sig != nil || !strings.Contains(err.Error(), "SHA-256 digest") {
+			t.Errorf("Sign of %d bytes with SHA-256 = %x, %v; want a digest length error", n, sig, err)
+		}
 	}
 }

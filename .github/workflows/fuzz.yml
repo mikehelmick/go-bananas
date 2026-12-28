@@ -5,9 +5,9 @@ on:
     - cron: '17 6 * * *'
   workflow_dispatch:
 
-# Crash inputs are never uploaded as artifacts: on a public repo they would be
-# public proofs of concept. A failure only fails the job, and the maintainer
-# reproduces it locally with `make fuzz` (D19).
+# The input that found a bug is never uploaded or printed: on a public repo it
+# would be a public proof of concept. The log names only the failing target, and
+# the maintainer reproduces it locally with FUZZ_FILTER.
 permissions:
   contents: read
 
@@ -17,10 +17,13 @@ concurrency:
 
 jobs:
   fuzz:
-    name: fuzz
+    name: fuzz (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    # About 40 targets at 60s each, plus compile and minimization time.
-    timeout-minutes: 120
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       GOTOOLCHAIN: local
 
@@ -40,4 +43,8 @@ jobs:
 
       - name: go-fuzz
         shell: bash
-        run: make fuzz FUZZTIME=60s
+        env:
+          FUZZTIME: 60s
+          FUZZ_QUIET: '1'
+          FUZZ_SHARD: '${{ matrix.shard }}/4'
+        run: make fuzz

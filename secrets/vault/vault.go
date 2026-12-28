@@ -32,6 +32,7 @@ import (
 	"strconv"
 
 	vaultapi "github.com/hashicorp/vault/api"
+	"github.com/mikehelmick/go-bananas/internal/vaulterr"
 	"github.com/mikehelmick/go-bananas/secrets"
 )
 
@@ -73,7 +74,7 @@ func (kv *HashiCorpVault) GetSecretValue(_ context.Context, name string) (string
 
 	secret, err := kv.client.Logical().ReadWithData(name, params)
 	if err != nil {
-		return "", fmt.Errorf("failed to access secret: %w", err)
+		return "", vaulterr.Wrap("failed to access secret", err)
 	}
 	if secret == nil || secret.Data == nil {
 		return "", fmt.Errorf("secret data is nil")

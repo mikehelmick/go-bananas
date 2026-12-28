@@ -26,7 +26,9 @@ package vault
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -36,6 +38,7 @@ import (
 
 	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/mikehelmick/go-bananas/internal/util"
+	"github.com/mikehelmick/go-bananas/internal/vaulterr"
 	"github.com/mikehelmick/go-bananas/keys"
 	"github.com/mitchellh/mapstructure"
 )
@@ -45,6 +48,7 @@ func init() {
 }
 
 var (
+	_ keys.AADBinder         = (*HashiCorpVault)(nil)
 	_ keys.KeyManager        = (*HashiCorpVault)(nil)
 	_ keys.SigningKeyManager = (*HashiCorpVault)(nil)
 	_ crypto.Signer          = (*Signer)(nil)
@@ -129,7 +133,7 @@ func (v *HashiCorpVault) SigningKeyVersions(_ context.Context, parent string) ([
 	pth := fmt.Sprintf("transit/keys/%s", parent)
 	result, err := v.client.Logical().Read(pth)
 	if err != nil {
-		return nil, fmt.Errorf("unable to read key: %w", err)
+		return nil, vaulterr.Wrap("unable to read key", err)
 	}
 	if result == nil || result.Data == nil {
 		return nil, fmt.Errorf("key does not exist")
@@ -146,7 +150,8 @@ func (v *HashiCorpVault) SigningKeyVersions(_ context.Context, parent string) ([
 		return nil, fmt.Errorf("failed to setup decoder: %w", err)
 	}
 	if err := dec.Decode(result.Data); err != nil {
-		return nil, fmt.Errorf("failed to decode result: %w", err)
+		// The decoder's error text includes values from the response.
+		return nil, errors.New("failed to decode result: a key version has an invalid field")
 	}
 
 	versions := make([]keys.SigningKeyVersion, 0, len(response.Versions))
@@ -183,7 +188,7 @@ func (v *HashiCorpVault) CreateSigningKey(_ context.Context, parent, name string
 		"name": name,
 		"type": "ecdsa-p256",
 	}); err != nil {
-		return "", fmt.Errorf("failed to create signing key: %w", err)
+		return "", vaulterr.Wrap("failed to create signing key", err)
 	}
 	return id, nil
 }
@@ -193,7 +198,7 @@ func (v *HashiCorpVault) CreateSigningKey(_ context.Context, parent, name string
 func (v *HashiCorpVault) CreateKeyVersion(ctx context.Context, parent string) (string, error) {
 	pth := fmt.Sprintf("/transit/keys/%s/rotate", parent)
 	if _, err := v.client.Logical().Write(pth, nil); err != nil {
-		return "", fmt.Errorf("failed to rotate signing key: %w", err)
+		return "", vaulterr.Wrap("failed to rotate signing key", err)
 	}
 
 	list, err := v.SigningKeyVersions(ctx, parent)
@@ -233,11 +238,17 @@ func (v *HashiCorpVault) Encrypt(_ context.Context, id string, plaintext, aad []
 		"type":      "aes256-gcm96",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("unable to encrypt: %w", err)
+		return nil, vaulterr.Wrap("unable to encrypt", err)
+	}
+	if result == nil {
+		return nil, fmt.Errorf("encryption returned an empty response")
 	}
 	ciphertext, ok := result.Data["ciphertext"].(string)
 	if !ok {
 		return nil, fmt.Errorf("encryption returned no string ciphertext")
+	}
+	if ciphertext == "" {
+		return nil, fmt.Errorf("encryption returned an empty ciphertext")
 	}
 	return []byte(ciphertext), nil
 }
@@ -253,7 +264,10 @@ func (v *HashiCorpVault) Decrypt(_ context.Context, id string, ciphertext, aad [
 		"context":    base64.StdEncoding.EncodeToString(aad),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("unable to decrypt: %w", err)
+		return nil, vaulterr.Wrap("unable to decrypt", err)
+	}
+	if result == nil {
+		return nil, fmt.Errorf("decryption returned an empty response")
 	}
 	plaintext, ok := result.Data["plaintext"].(string)
 	if !ok {
@@ -264,6 +278,29 @@ func (v *HashiCorpVault) Decrypt(_ context.Context, id string, ciphertext, aad [
 		return nil, fmt.Errorf("unable to decode plaintext: %w", err)
 	}
 	return decoded, nil
+}
+
+// BindsAAD reports whether the named transit key checks AAD, which is sent as the
+// transit context. Vault uses the context only for keys created with
+// derived=true, and ignores it for all others. It needs the read capability on
+// transit/keys/<name>.
+func (v *HashiCorpVault) BindsAAD(ctx context.Context, id string) (bool, error) {
+	k, err := parseKeyID(id)
+	if err != nil {
+		return false, err
+	}
+	secret, err := v.client.Logical().ReadWithContext(ctx, fmt.Sprintf("transit/keys/%s", k.Name))
+	if err != nil {
+		return false, vaulterr.Wrap("unable to read key", err)
+	}
+	if secret == nil || secret.Data == nil {
+		return false, fmt.Errorf("key does not exist")
+	}
+	derived, ok := secret.Data["derived"].(bool)
+	if !ok {
+		return false, fmt.Errorf("missing or invalid derived field")
+	}
+	return derived, nil
 }
 
 // Signer is a [crypto.Signer] backed by a Vault transit key.
@@ -303,14 +340,26 @@ func (s *Signer) Public() crypto.PublicKey {
 
 // Sign signs the pre-hashed digest via Vault's transit engine, using the
 // signer's key version (not the latest), so the signature matches [Signer.Public].
-func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+// The input must have the length of a SHA-256, SHA-384 or SHA-512 digest. ECDSA
+// P-256 uses only its first 32 bytes, so a signature over a whole message would
+// not cover the rest. If opts names a hash, the input must have its length. The
+// signature is verified before it is returned.
+func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	switch len(digest) {
+	case crypto.SHA256.Size(), crypto.SHA384.Size(), crypto.SHA512.Size():
+	default:
+		return nil, fmt.Errorf("input is %d bytes, not a SHA-256, SHA-384 or SHA-512 digest", len(digest))
+	}
+	if opts != nil && opts.HashFunc() != 0 && opts.HashFunc().Size() != len(digest) {
+		return nil, fmt.Errorf("input is %d bytes, not a %v digest", len(digest), opts.HashFunc())
+	}
 	req, err := s.signRequest(digest)
 	if err != nil {
 		return nil, err
 	}
 	secret, err := s.client.Logical().Write(fmt.Sprintf("transit/sign/%s/sha2-256", s.name), req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to sign: %w", err)
+		return nil, vaulterr.Wrap("failed to sign", err)
 	}
 	if secret == nil || secret.Data == nil {
 		return nil, fmt.Errorf("got response for signing, but was nil")
@@ -329,6 +378,10 @@ func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, 
 	b, err := util.Base64Decode(parts[len(parts)-1])
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode signature: %w", err)
+	}
+	pub, ok := s.publicKey.(*ecdsa.PublicKey)
+	if !ok || !ecdsa.VerifyASN1(pub, digest, b) {
+		return nil, errors.New("remote ECDSA signature does not verify")
 	}
 	return b, nil
 }
@@ -351,7 +404,7 @@ func (s *Signer) signRequest(digest []byte) (map[string]any, error) {
 func (s *Signer) getPublicKey() (crypto.PublicKey, error) {
 	secret, err := s.client.Logical().Read(fmt.Sprintf("transit/keys/%s", s.name))
 	if err != nil {
-		return nil, fmt.Errorf("failed to get public key for %v: %w", s.name, err)
+		return nil, vaulterr.Wrap(fmt.Sprintf("failed to get public key for %v", s.name), err)
 	}
 	if secret == nil || secret.Data == nil {
 		return nil, fmt.Errorf("found %v, but public key was empty", s.name)

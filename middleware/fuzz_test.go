@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"encoding/base64"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/mikehelmick/go-bananas/internal/util"
+	"github.com/mikehelmick/go-bananas/logging"
 	"github.com/mikehelmick/go-bananas/webctx"
 )
 
@@ -254,6 +256,137 @@ func FuzzCSRFToken(f *testing.F) {
 				t.Errorf("unmask(mask(%q)) = %q, %v", raw, back, err)
 			}
 		}
+	})
+}
+
+// FuzzCrossOrigin sends requests through HandleCSRF with the cross-origin check
+// on. One router trusts an origin; the other has a bypass pattern for the
+// route. The rules are stated without calling Check.
+func FuzzCrossOrigin(f *testing.F) {
+	const trusted = "https://partner.example"
+
+	bypass := protection(f)
+	bypass.AddInsecureBypassPattern("/submit")
+	configs := []struct {
+		name     string
+		router   http.Handler
+		bypassed bool
+		cookies  []*http.Cookie
+		token    string
+	}{
+		{name: "trusted_origin", router: csrfRouter(f, WithCrossOriginProtection(protection(f, trusted)))},
+		{name: "bypass_pattern", router: csrfRouter(f, WithCrossOriginProtection(bypass)), bypassed: true},
+	}
+	for i := range configs {
+		configs[i].cookies, configs[i].token = csrfSession(f, configs[i].router)
+	}
+
+	// Most requests are refused, each with a log line.
+	quiet := logging.WithLogger(f.Context(), slog.New(slog.DiscardHandler))
+
+	// check applies the rules to one request per router. It returns how many
+	// non-safe requests reached the handler and how many were refused although
+	// their token was valid, which only the cross-origin check can do.
+	check := func(t testing.TB, method, site, origin, host string, validToken bool) (reached, refused int) {
+		for _, c := range configs {
+			r, err := http.NewRequestWithContext(quiet, method, "/submit", http.NoBody)
+			if err != nil {
+				t.Skip("invalid method")
+			}
+			r.Host = host
+			setBrowserHeaders(r, site, origin)
+			if validToken {
+				r.Header.Set(CSRFHeaderField, c.token)
+			}
+			w := sendWithCookies(c.router, r, c.cookies)
+			// The handler sets this header, HandleCSRF does not.
+			ran := w.Header().Get(bodyBytesHeader) != ""
+
+			if !ran && w.Code != http.StatusUnauthorized {
+				t.Errorf("%s: refused with status %d, want 401", c.name, w.Code)
+			}
+			switch r.Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions:
+				if !ran {
+					t.Errorf("%s: safe method %s was refused", c.name, r.Method)
+				}
+				continue
+			}
+
+			exempt := c.bypassed || origin == trusted
+			sameOrigin := site == "same-origin" || site == "none"
+			switch {
+			case !validToken:
+				if ran {
+					t.Errorf("%s: handler ran without a token (%s site=%q origin=%q host=%q)", c.name, method, site, origin, host)
+				}
+			case exempt || sameOrigin || (site == "" && origin == ""):
+				if !ran {
+					t.Errorf("%s: allowed request with a token was refused (%s site=%q origin=%q host=%q)", c.name, method, site, origin, host)
+				}
+			case site != "":
+				if ran {
+					t.Errorf("%s: handler ran for a cross-origin request (%s site=%q origin=%q host=%q)", c.name, method, site, origin, host)
+				}
+			case !strings.Contains(origin, host) && !strings.Contains(origin, "%"):
+				// An older browser sends only Origin, which must name the host. A
+				// percent-encoded origin can name it in another spelling.
+				if ran {
+					t.Errorf("%s: handler ran for an origin that is not the host (%s origin=%q host=%q)", c.name, method, origin, host)
+				}
+			}
+			if ran {
+				reached++
+			} else if validToken {
+				refused++
+			}
+		}
+		return reached, refused
+	}
+
+	const host, self = "app.example.com", "https://app.example.com"
+	seeds := []struct{ method, site, origin, host string }{
+		{http.MethodPost, "same-origin", self, host},
+		{http.MethodPost, "none", "", host},
+		{http.MethodPost, "cross-site", "https://evil.example", host},
+		{http.MethodPost, "same-site", "https://evil.example.com", host},
+		{http.MethodPost, "same-site", "http://app.example.com", host},
+		{http.MethodPost, "cross-site", "", host},
+		{http.MethodPost, "cross-site", "null", host},
+		{http.MethodPost, "cross-site", trusted, host},
+		{http.MethodPost, "cross-site", trusted + ".evil.example", host},
+		{http.MethodPost, "SAME-ORIGIN", self, host},
+		{http.MethodPost, " ", self, host},
+		{http.MethodPost, "", "", host},
+		{http.MethodPost, "", "null", host},
+		{http.MethodPost, "", self, host},
+		{http.MethodPost, "", self, host + ":443"},
+		{http.MethodPost, "", "https://evil.example", host},
+		{http.MethodPost, "", "https://app.example.com@evil.example", host},
+		{http.MethodDelete, "cross-site", "https://evil.example", host},
+		{http.MethodTrace, "cross-site", "https://evil.example", host},
+		{"get", "cross-site", "https://evil.example", host},
+		{http.MethodGet, "cross-site", "https://evil.example", host},
+		{http.MethodOptions, "cross-site", "https://evil.example", host},
+	}
+	var reached, refused int
+	for _, s := range seeds {
+		for _, validToken := range []bool{true, false} {
+			f.Add(s.method, s.site, s.origin, s.host, validToken)
+			ok, no := check(f, s.method, s.site, s.origin, s.host, validToken)
+			reached += ok
+			refused += no
+		}
+	}
+	if reached == 0 || refused == 0 {
+		f.Fatalf("seeds: %d requests reached the handler and %d were refused by the check; want both", reached, refused)
+	}
+
+	f.Fuzz(func(t *testing.T, method, site, origin, host string, validToken bool) {
+		if len(method)+len(site)+len(origin)+len(host) > 64<<10 {
+			t.Skip("input over 64 KiB")
+		}
+		check(t, method, site, origin, host, validToken)
 	})
 }
 

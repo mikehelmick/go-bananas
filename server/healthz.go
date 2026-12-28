@@ -53,9 +53,9 @@ func ReadyzHandler(checks map[string]func(context.Context) error) http.Handler {
 		failedNames := make([]string, 0, len(checks))
 		failedDetails := make(map[string]string)
 		for name, check := range checks {
-			if err := runCheck(ctx, check); err != nil {
+			if detail, ok := runCheck(ctx, check); !ok {
 				failedNames = append(failedNames, name)
-				failedDetails[name] = err.Error()
+				failedDetails[name] = detail
 			}
 		}
 
@@ -79,13 +79,18 @@ func ReadyzHandler(checks map[string]func(context.Context) error) http.Handler {
 	})
 }
 
-// runCheck invokes a readiness check, converting a panic into an error so a
-// buggy check degrades to "failed" instead of taking down the probe.
-func runCheck(ctx context.Context, check func(context.Context) error) (err error) {
+// runCheck invokes a readiness check and reports whether it passed, with the
+// error text if not. A panic counts as a failure, so a buggy check degrades to
+// "failed" instead of taking down the probe. The error text is read here because
+// that can panic too, as when a check returns a nil pointer as its error.
+func runCheck(ctx context.Context, check func(context.Context) error) (detail string, ok bool) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("check panicked: %v", r)
+			detail, ok = fmt.Sprintf("check panicked: %v", r), false
 		}
 	}()
-	return check(ctx)
+	if err := check(ctx); err != nil {
+		return err.Error(), false
+	}
+	return "", true
 }

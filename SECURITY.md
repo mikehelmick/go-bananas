@@ -44,6 +44,13 @@ directive stays at `1.27`, so the toolchain version is up to you; run
 - The [`examples/ssr-oidc`](./examples/ssr-oidc) app is demonstration code; its
   dev mode (`DEV_MODE=true`, the default) intentionally enables a password-less
   dev login and relaxed cookie/HTTPS settings and must not be deployed as-is.
+- **Azure Key Vault and HashiCorp Vault signing is not quantum-safe**: it is ECDSA
+  P-256 only. The other `keys` providers sign with ECDSA by default and support
+  ML-DSA. Azure RSA encryption is not quantum-safe either; use an AES key. See
+  [Quantum safety](https://mikehelmick.github.io/go-bananas/docs/secrets-and-keys/#quantum-safety).
+- **HashiCorp Vault ignores the AAD passed to `keys`** unless the transit key was
+  created with `derived=true`. This is known behavior; see
+  [HashiCorp Vault AAD](https://mikehelmick.github.io/go-bananas/docs/secrets-and-keys/#hashicorp-vault-aad).
 - Dependency vulnerabilities are tracked via Dependabot, `govulncheck`
   and OSV-Scanner (`make vulncheck`, run before each release);
   reports for issues in third-party dependencies are still welcome if

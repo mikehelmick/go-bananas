@@ -153,3 +153,13 @@ func TestTemplateMapFromContextNeverNil(t *testing.T) {
 	}
 	m["k"] = "v" // must be writable
 }
+
+// TestTemplateMapFromContextStoredNil checks that a stored nil map is replaced,
+// because callers write to the result without checking it.
+func TestTemplateMapFromContextStoredNil(t *testing.T) {
+	t.Parallel()
+
+	if m := TemplateMapFromContext(WithTemplateMap(context.Background(), nil)); m == nil {
+		t.Fatal("TemplateMapFromContext returned nil for a stored nil map")
+	}
+}

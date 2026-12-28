@@ -62,6 +62,9 @@ func RequireNamedSession(store sessions.Store, name string, splitValues []any, h
 // headers such as CDN-Cache-Control are removed. Serve files that a CDN should
 // cache from a route without this middleware.
 //
+// Change the session before the first write or flush. Later changes may not
+// reach the browser.
+//
 // splitValues names session keys whose values are large enough to warrant their
 // own cookie (browsers cap individual cookies at ~4KB); each listed key is split
 // out into a separate companion cookie on save and rejoined on load. Each
@@ -247,8 +250,8 @@ func buildHandler(store sessions.Store, name string, splitValues []any, h *rende
 						saveErr = errors.Join(saveErr, err)
 					}
 				})
-				// Outside once: the handler may set Cache-Control after an
-				// informational response has already saved the session.
+				// Outside once: after a save that failed in Write, the handler may
+				// set Cache-Control again before the error page is sent.
 				if saveErr != nil {
 					w.Header().Set("Cache-Control", "no-store")
 					w.Header().Del("Expires")
@@ -381,6 +384,12 @@ func (w *beforeFirstByteWriter) WriteHeader(c int) {
 	if w.wroteHeader {
 		return
 	}
+	if isInformational(c) {
+		// The final response is still to come, and the handler may still change
+		// the session, so do not save it yet.
+		w.w.WriteHeader(c)
+		return
+	}
 	if err := w.before(); err != nil {
 		// The session could not be saved. Do not return the handler's intended
 		// (likely 2xx) status with a missing/invalid session cookie; send a 500.
@@ -401,9 +410,18 @@ func (w *beforeFirstByteWriter) Write(b []byte) (int, error) {
 	return w.w.Write(b)
 }
 
+// FlushError saves the session before a flush that sends the headers.
+// [http.ResponseController] calls it instead of unwrapping this writer; without
+// it, a handler that flushes before its first write would lose the cookie.
+func (w *beforeFirstByteWriter) FlushError() error {
+	if err := w.before(); err != nil {
+		return err
+	}
+	return http.NewResponseController(w.w).Flush()
+}
+
 // Unwrap exposes the underlying writer so http.ResponseController (and thus
-// optional interfaces like http.Flusher and http.Hijacker) keep working through
-// this wrapper.
+// optional interfaces like http.Hijacker) keep working through this wrapper.
 func (w *beforeFirstByteWriter) Unwrap() http.ResponseWriter {
 	return w.w
 }

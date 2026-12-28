@@ -109,3 +109,59 @@ references through a secret manager while it processes — see
 The runnable [`examples/ssr-oidc`](https://github.com/mikehelmick/go-bananas/tree/main/examples/ssr-oidc)
 application composes exactly this `appConfig` and processes it once in
 `realMain`.
+
+## Azure login
+
+The Azure providers (`keys/azure` and `secrets/azure`) read their login from the
+environment directly, not from a `Config` struct. The first row whose variables
+are set is used. There is no fallback: if that login fails, no other is tried.
+
+| Login | Variables |
+|---|---|
+| Client secret | `AZURE_CLIENT_SECRET`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` |
+| Client certificate | `AZURE_CERTIFICATE_PATH`, `AZURE_CERTIFICATE_PASSWORD`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` |
+| Username and password | `AZURE_USERNAME`, `AZURE_PASSWORD`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` |
+| Managed identity | none, or `AZURE_CLIENT_ID` to choose a user-assigned identity |
+
+Workload identity is used only when you ask for it. Set
+`AZURE_USE_WORKLOAD_IDENTITY=true`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and
+`AZURE_FEDERATED_TOKEN_FILE`. Setting another login's variables too is an error.
+
+At startup, the log line `selected azure credential` names the login in use.
+Check these if it is missing or not the one you expect:
+
+- **Always set `AZURE_TENANT_ID`** with the first three logins. If it is empty,
+  the login is sent to a shared endpoint instead of your tenant.
+- **`AZURE_CLIENT_ID` is required** with the first three logins.
+- **Managed identity is used, with a warning in the log,** if you set only one of
+  `AZURE_USERNAME` and `AZURE_PASSWORD`, or `AZURE_CERTIFICATE_PASSWORD` without
+  `AZURE_CERTIFICATE_PATH`.
+- **A warning that `MSI_ENDPOINT` and `IDENTITY_ENDPOINT` differ** means that the
+  host offers two managed identity endpoints. v1.1 used the first and v1.2 uses the
+  second, so check that the app still has the identity you expect.
+- **With managed identity on a virtual machine and `HTTP_PROXY` set**, also set
+  `NO_PROXY=169.254.169.254`. Otherwise the proxy can read the login token.
+- **`AZURE_REGIONAL_AUTHORITY_NAME` and `MSAL_FORCE_REGION`** are read by the Azure
+  SDK and change the login host to a regional one. Leave them unset.
+- **The certificate is a PKCS#12 file with an RSA key**, in the older 3DES or RC2
+  encryption. OpenSSL 3 and later need extra options to write one:
+
+  ```sh
+  openssl pkcs12 -export -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 \
+    -in cert-and-key.pem -out client.pfx
+  ```
+
+- **`AZURE_CLIENT_CERTIFICATE_PATH` and `AZURE_AUTHORITY_HOST` are not read.**
+  `AZURE_KEYVAULT_RESOURCE` is ignored, with a warning.
+- **Only the public Azure cloud works.** Any other `AZURE_ENVIRONMENT` is an error.
+- **Outbound access:** the app must reach `login.microsoftonline.com` and
+  `VAULT.vault.azure.net`. Managed identity uses the host's local endpoint
+  instead of `login.microsoftonline.com`.
+
+Creating the provider fails with these managed identity setups:
+
+| Setup | What to do |
+|---|---|
+| Service Fabric, Azure Arc, or `IDENTITY_ENDPOINT` without `MSI_ENDPOINT` | Use a client secret or certificate |
+| Cloud Shell with `AZURE_CLIENT_ID` | Unset `AZURE_CLIENT_ID` |
+| `DEFAULT_IDENTITY_CLIENT_ID` without `AZURE_CLIENT_ID`, with `MSI_ENDPOINT` and `MSI_SECRET` | Set `AZURE_CLIENT_ID` to the identity you want |
