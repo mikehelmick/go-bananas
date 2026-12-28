@@ -71,3 +71,23 @@ func TestGetSecretValue(t *testing.T) {
 		}
 	}
 }
+
+// The SDK quotes a response of the wrong shape in its error. An error that AWS
+// reports keeps its text.
+func TestErrorText(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		status     int
+		body, want string
+	}{
+		{http.StatusOK, `"secret-body"`, "status 200"},
+		{http.StatusBadRequest, `{"__type":"ResourceNotFoundException","message":"no such secret"}`, "ResourceNotFoundException: no such secret"},
+	} {
+		sm := replyingManager(func() (int, string) { return tc.status, tc.body })
+		_, err := sm.GetSecretValue(t.Context(), "n")
+		if err == nil || strings.Contains(err.Error(), "secret-body") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: GetSecretValue = %v; want an error with %q and without the body", tc.body, err, tc.want)
+		}
+	}
+}

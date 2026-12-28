@@ -32,6 +32,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	"github.com/mikehelmick/go-bananas/internal/awserr"
 	"github.com/mikehelmick/go-bananas/secrets"
 )
 
@@ -75,7 +76,7 @@ func (sm *SecretsManager) GetSecretValue(ctx context.Context, name string) (stri
 
 	result, err := sm.client.GetSecretValue(ctx, req)
 	if err != nil {
-		return "", fmt.Errorf("failed to access secret %v: %w", name, err)
+		return "", fmt.Errorf("failed to access secret %v: %w", name, awserr.Safe(err))
 	}
 
 	if result.SecretString == nil && result.SecretBinary == nil {
