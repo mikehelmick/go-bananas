@@ -24,6 +24,12 @@ import (
 	"testing"
 )
 
+// ptrError is an error whose Error method panics on a nil pointer, the result
+// of returning a typed nil as an error.
+type ptrError struct{ msg string }
+
+func (e *ptrError) Error() string { return e.msg }
+
 func TestHealthzHandler(t *testing.T) {
 	t.Parallel()
 
@@ -108,6 +114,20 @@ func TestReadyzHandler(t *testing.T) {
 		}
 		if !strings.Contains(w.Body.String(), `"boom"`) {
 			t.Errorf("body = %s, want boom listed as failed", w.Body.String())
+		}
+	})
+
+	t.Run("typed_nil_error_is_failed", func(t *testing.T) {
+		t.Parallel()
+
+		h := ReadyzHandler(map[string]func(context.Context) error{
+			"boom": func(context.Context) error { return (*ptrError)(nil) },
+		})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", w.Code)
 		}
 	})
 
