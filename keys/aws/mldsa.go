@@ -29,6 +29,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/lstoll/awskms"
+	"github.com/mikehelmick/go-bananas/internal/awserr"
 	"github.com/mikehelmick/go-bananas/internal/mldsamu"
 )
 
@@ -114,7 +115,7 @@ func (s *mldsaSigner) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) 
 		SigningAlgorithm: types.SigningAlgorithmSpecMlDsaShake256,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to sign: %w", err)
+		return nil, fmt.Errorf("failed to sign: %w", awserr.Safe(err))
 	}
 	if err := mldsamu.VerifySignature(s.public, message, output.Signature); err != nil {
 		return nil, err

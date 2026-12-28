@@ -16,12 +16,14 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 )
 
@@ -73,6 +75,37 @@ func TestDecryptWithoutPlaintext(t *testing.T) {
 		got, err := km.Decrypt(t.Context(), "k", []byte("c"), nil)
 		if (err == nil) != ok || len(got) != 0 {
 			t.Errorf("%s: Decrypt = %q, %v; want success %t", body, got, err, ok)
+		}
+	}
+}
+
+// The SDK quotes a response of the wrong shape in its error. An error that AWS
+// reports keeps its text.
+func TestErrorText(t *testing.T) {
+	t.Parallel()
+
+	status, body := http.StatusOK, `"secret-body"`
+	km := replyingKMS(func(string) (int, string) { return status, body })
+	call := func() map[string]error {
+		errs := make(map[string]error)
+		_, errs["Encrypt"] = km.Encrypt(t.Context(), "k", []byte("p"), nil)
+		_, errs["Decrypt"] = km.Decrypt(t.Context(), "k", []byte("c"), nil)
+		_, errs["NewSigner"] = km.NewSigner(t.Context(), "k")
+		return errs
+	}
+	for op, err := range call() {
+		if err == nil || strings.Contains(err.Error(), "secret-body") || !strings.Contains(err.Error(), "status 200") {
+			t.Errorf("%s = %v; want an error with the status and without the body", op, err)
+		}
+		if _, ok := errors.AsType[*awshttp.ResponseError](err); !ok {
+			t.Errorf("%s: the SDK's error is not in the error chain", op)
+		}
+	}
+
+	status, body = http.StatusBadRequest, `{"__type":"DisabledException","message":"key is disabled"}`
+	for op, err := range call() {
+		if err == nil || !strings.Contains(err.Error(), "DisabledException: key is disabled") {
+			t.Errorf("%s = %v; want the code and message from AWS", op, err)
 		}
 	}
 }

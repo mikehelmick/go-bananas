@@ -36,6 +36,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/lstoll/awskms"
+	"github.com/mikehelmick/go-bananas/internal/awserr"
 	"github.com/mikehelmick/go-bananas/keys"
 )
 
@@ -89,7 +90,7 @@ func (s *KMS) NewSigner(ctx context.Context, keyID string) (crypto.Signer, error
 		}
 	}
 	// awskms handles every other key, and a failed request, as it always has.
-	client := &signerClient{Client: s.client, key: key, err: err}
+	client := &signerClient{Client: s.client, key: key, err: awserr.Safe(err)}
 	signer, err := awskms.NewSigner(ctx, client, keyID)
 	if err != nil {
 		return nil, err
@@ -121,7 +122,7 @@ func (c *signerClient) Sign(ctx context.Context, in *kms.SignInput, opts ...func
 	}
 	out, err := c.Client.Sign(ctx, in, opts...)
 	if err != nil {
-		return nil, err
+		return nil, awserr.Safe(err)
 	}
 	if pub, ok := c.public.(*ecdsa.PublicKey); ok && !ecdsa.VerifyASN1(pub, in.Message, out.Signature) {
 		return nil, errors.New("remote ECDSA signature does not verify")
@@ -153,7 +154,7 @@ func (s *KMS) Encrypt(ctx context.Context, keyID string, plaintext, aad []byte) 
 		Plaintext: plaintext,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to encrypt: %w", err)
+		return nil, fmt.Errorf("failed to encrypt: %w", awserr.Safe(err))
 	}
 	if len(output.CiphertextBlob) == 0 {
 		return nil, errors.New("failed to encrypt: response has no ciphertext")
@@ -171,7 +172,7 @@ func (s *KMS) Decrypt(ctx context.Context, keyID string, ciphertext, aad []byte)
 		CiphertextBlob: ciphertext,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to decrypt: %w", err)
+		return nil, fmt.Errorf("failed to decrypt: %w", awserr.Safe(err))
 	}
 	if output.Plaintext == nil {
 		return nil, errors.New("failed to decrypt: response has no plaintext")
