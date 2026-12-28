@@ -1,6 +1,6 @@
 # Attacker-focused fuzzing and hardening for v1.2.0
 
-Status: draft · Author: Mike Helmick · 2026-12-27
+Status: approved · Author: Mike Helmick · 2026-12-27
 
 ## Goal
 
@@ -29,6 +29,8 @@ settings.
 | D15 | Targets have limits: inputs over 64 KiB are skipped, and nothing leaves the process except to a loopback test server. | two-way |
 | D16 | A saved input is rewritten by hand to the smallest synthetic case, with fake credentials only. | two-way |
 | D17 | Remote ECDSA signatures are verified against the signer's public key before they are returned, as ML-DSA signatures already are. | two-way |
+| D18 | A security fix that affects v1.1.5 ships in v1.1.6, before v1.2.0. | one-way |
+| D19 | v1.1.6 waits for the fuzz run, so it holds every such fix. Until then the fixes stay local. | two-way |
 
 ## Design
 
