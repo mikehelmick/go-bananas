@@ -47,29 +47,32 @@ The Azure packages use the old `services/keyvault/v7.0` SDK on the deprecated
 | D1 | Two scopes: Azure encryption moves to AES while still decrypting old RSA data; ML-DSA becomes an opt-in key type where providers support it. Azure signing stays ECDSA, documented as a gap. | two-way |
 | D2 | `keys/azure` moves to `azkeys`. `Encrypt` uses AES-256-GCM (with AAD) on `oct`/`oct-HSM` keys; on RSA keys it keeps RSA-OAEP-256 and logs a one-time deprecation warning. `Decrypt` reads both. | one-way |
 | D3 | Every change is opt-in per key. An upgrade alone never changes the algorithm used for an existing key, ciphertext or signature. | two-way |
-| D4 | `keys/azure` and `secrets/azure` both move to the new SDK through one shared `internal/azureauth` credential. Old environment variable names are mapped to new ones with a one-time warning. `go-autorest` and `services/keyvault` are removed. | one-way |
+| D4 | `keys/azure` and `secrets/azure` both move to the new SDK through one shared `internal/azureauth` credential. The v1.1 environment variable names keep working (D27). `go-autorest` and `services/keyvault` are removed. | one-way |
 | D5 | Ships as v1.2.0. New APIs, plus one source break in an exported Azure helper (D24). | two-way |
 | D6 | The `go-bananas-upgrade` skill gets a v1.1.x → v1.2.0 section. | two-way |
 | D7 | ML-DSA is opted into per key with a new optional interface `SigningKeyAlgorithmCreator`. `CreateSigningKey` keeps creating ECDSA. Signers stay `crypto.Signer`; ML-DSA signs the whole message with `crypto.Hash(0)`. `keys.Verify(pub, alg, msg, sig)` takes the expected algorithm and no hash options, and `keys.Sign(signer, msg)` picks the hashing, so a 32-byte-prefix forgery is not possible through them. | one-way |
 | D8 | New Azure AES ciphertexts: `"GBAZ"` · version `0x01` · 12-byte IV · 16-byte tag · ciphertext. `Decrypt` chooses the format from the key version's type (cached): AES keys require the header, RSA keys use the raw legacy format. | one-way |
-| D9 | `keys.DecryptAny` tries up to 8 keys in order and returns the ID that worked. With AAD it skips keys that cannot check AAD (Azure RSA). Key IDs must come from configuration, never from the data. | one-way |
+| D9 | `keys.DecryptAny` tries up to 8 `DecryptKey` values in order and returns the ID that worked. With AAD, it uses a key only if the manager confirms that key checks AAD. `DecryptKey{ID, NoAAD: true}` marks an old key whose data never had AAD. Keys must come from configuration, never from the data. **`NoAAD` pending owner approval.** | one-way |
 | D10 | Cloud ML-DSA always uses external μ: GCP keys are created as `PQ_SIGN_ML_DSA_*_EXTERNAL_MU`, AWS sends `MessageType: EXTERNAL_MU`. μ is computed locally, so message size is unlimited and the message never leaves the app. | one-way |
 | D11 | Algorithm values `keys.ECDSAP256`, `keys.MLDSA44`, `keys.MLDSA65`, `keys.MLDSA87`. Docs recommend ML-DSA-65. | two-way |
 | D12 | `FILESYSTEM` stores ML-DSA keys as PKCS#8 DER. Superseded in part by D17: the algorithm comes from metadata, not from sniffing the file. | one-way |
 | D13 | AWS ML-DSA gets its own signer (`EXTERNAL_MU`); `lstoll/awskms` stays for ECDSA. | two-way |
 | D14 | Vault ML-DSA is Enterprise only (`type: ml-dsa`); community Vault returns a clear error. Providers without ML-DSA return `keys.ErrUnsupportedAlgorithm`. | two-way |
-| D15 | The Azure credential is the first one configured, in v1.1 order: client secret, client certificate, username/password, then managed identity using `AZURE_CLIENT_ID` when set. Workload identity is used only with `AZURE_USE_WORKLOAD_IDENTITY=true`, ahead of managed identity. Developer-tool credentials are never used. | one-way |
+| D15 | The Azure credential is the first one configured, in v1.1 order: client secret, client certificate, username/password, then managed identity using `AZURE_CLIENT_ID` when set. Workload identity is used only with `AZURE_USE_WORKLOAD_IDENTITY=true`; combining it with another credential, or an incomplete setup, is an error. A partly configured credential never falls back to managed identity. Developer-tool credentials are never used. | one-way |
 | D16 | The `GBAZ` marker and version are authenticated: the AAD sent to Azure is `"GBAZ" \|\| 0x01 \|\| caller AAD`. | one-way |
 | D17 | `FILESYSTEM` metadata gains `"a"`, the algorithm. Missing means `ECDSA_P256`. Existing files stay SEC 1 DER. A version that does not match its metadata is rejected. | one-way |
 | D18 | ML-DSA on GCP with `CreateHSMKeys` (the default) returns `ErrProtectionLevelUnavailable`; it never falls back to software silently. | two-way |
 | D19 | Remote ML-DSA signers are pinned to one exact key version, and every signature is verified locally before it is returned. | two-way |
 | D20 | AES keys are supported on Key Vault Premium. Managed HSM uses another host and can be added later. | two-way |
 | D21 | Azure errors carry only the status and error code. Legacy environment values are read directly, never written back to the environment. | two-way |
-| D22 | No new Azure permission for existing apps: if the key-type lookup returns 403, use the RSA path as v1.1 did. Azure rejects RSA-OAEP on an AES key, so this cannot weaken an AES key. AES keys need `get`. | two-way |
+| D22 | No new Azure permission for existing apps: if the key-type lookup returns 403, use the RSA path as v1.1 did. Azure rejects RSA-OAEP on an AES key, so this cannot weaken an AES key. AES keys need `get`. A 403 is remembered for 5 minutes. | two-way |
 | D23 | AWS ML-DSA keys are created outside the framework, as AWS signing keys are today. `NewSigner` detects the key spec. | two-way |
 | D24 | `azure.NewSigner` takes `*azkeys.Client` instead of the old SDK's `*keyvault.BaseClient`. **Pending owner approval.** | one-way |
-| D25 | AES keys need an explicit key version. RSA keys keep accepting an empty version. | two-way |
+| D25 | AES keys need an explicit key version. An empty version skips the lookup and uses the RSA path, as v1.1 did. | two-way |
 | D26 | Vault ML-DSA merges only after a run against real Vault Enterprise; otherwise it drops out of v1.2.0. | two-way |
+| D27 | The v1.1 variable names stay the supported ones and the `azidentity` certificate names are not read, so a variable set for other code cannot change the identity. | two-way |
+| D28 | PR 2a merges only after a live AES-GCM check on a Key Vault Premium key, because D8 and D16 cannot change later. If Premium has no AES keys, phase 2 stops and Managed HSM addressing comes back to the owner. | two-way |
+| D29 | Existing ECDSA signers are not changed or wrapped, so v1.1 callers see no difference. Docs and the skill point to `keys.Sign` and flag `Sign` calls with `crypto.Hash(0)`. | two-way |
 
 ## Design
 
@@ -78,10 +81,8 @@ The Azure packages use the old `services/keyvault/v7.0` SDK on the deprecated
 - `Credential() (azcore.TokenCredential, error)`, built once and cached.
 - One credential is selected (D15), not chained, so a failing credential never
   falls through to another identity. One info log names the type selected.
-- Old names stay supported: `AZURE_CERTIFICATE_PATH` and
-  `AZURE_CERTIFICATE_PASSWORD`. The `azidentity` names
-  (`AZURE_CLIENT_CERTIFICATE_*`) also work. Using an old name logs one warning
-  naming the variable, never its value. Different values in both is an error.
+- Reads the v1.1 names only (D27), including `AZURE_CERTIFICATE_PATH` and
+  `AZURE_CERTIFICATE_PASSWORD`.
 - A non-public `AZURE_ENVIRONMENT` is an error, because `VaultURL` is public
   cloud only. `AZURE_KEYVAULT_RESOURCE` is no longer used and logs a warning.
 - `ClientOptions` never enables body logging or disables challenge-resource
@@ -99,8 +100,8 @@ reference format and behavior.
   (`vault/key/version`).
 - **Sign:** unchanged algorithm (`ES256` on the digest, IEEE-1363 → ASN.1).
 - **Key type:** `GetKey`, cached by vault, key and explicit version, up to 256
-  entries. Errors and empty versions are never cached. 403 means RSA (D22); any
-  other error is returned.
+  entries. 403 means RSA for 5 minutes (D22). Any other error is returned and not
+  cached. An empty version is never looked up (D25).
 - **Encrypt:**
   - `oct` / `oct-HSM`: `A256GCM`, AAD per D16; return
     `GBAZ | 0x01 | iv | tag | ct`. Azure generates the IV; a response without a
@@ -111,7 +112,9 @@ reference format and behavior.
   - AES key: require at least 33 bytes and the exact 5-byte header, then
     `A256GCM` with the D16 AAD. An empty ciphertext is valid.
   - RSA key: unchanged path, including the existing ignored-AAD warning.
-- `BindsAAD(ctx, keyID)` reports true for AES keys and false for RSA keys.
+- `BindsAAD(ctx, keyID)` is true for AES keys, false for RSA keys, and
+  `ErrKeyTypeUnknown` after a 403. AAD with an unknown key type is also
+  `ErrKeyTypeUnknown`, naming the `get` permission, not advice to drop AAD.
 - Errors never wrap `azcore.ResponseError`, whose text includes the URL and body
   (D21).
 
@@ -131,26 +134,37 @@ var ErrUnsupportedAlgorithm = errors.New("keys: unsupported signing algorithm")
 
 var ErrProtectionLevelUnavailable = errors.New("keys: protection level unavailable for algorithm")
 var ErrNoKeyMatched = errors.New("keys: no key decrypted the ciphertext")
+var ErrKeyTypeUnknown = errors.New("keys: key type unknown")
 
 type SigningKeyAlgorithmCreator interface {
 	CreateSigningKeyWithAlgorithm(ctx context.Context, parent, name string, alg Algorithm) (string, error)
 }
 
-// AADBinder is implemented by managers with keys that cannot check AAD.
+// AADBinder reports whether a key checks AAD. Every built-in manager has it.
+// DecryptAny refuses AAD on managers that do not.
 type AADBinder interface {
 	BindsAAD(ctx context.Context, keyID string) (bool, error)
 }
 
+// NoAAD decrypts this key's data without AAD, for data written without it.
+type DecryptKey struct {
+	ID    string
+	NoAAD bool
+}
+
 func Sign(signer crypto.Signer, msg []byte) ([]byte, error)
 func Verify(pub crypto.PublicKey, alg Algorithm, msg, sig []byte) error
-func DecryptAny(ctx context.Context, km KeyManager, ciphertext, aad []byte, keyIDs ...string) (plaintext []byte, keyID string, err error)
+func DecryptAny(ctx context.Context, km KeyManager, ciphertext, aad []byte, try ...DecryptKey) (plaintext []byte, keyID string, err error)
 ```
 
 - `Sign` and `Verify` hash with SHA-256 for P-256 and pass the whole message for
   ML-DSA. `Verify` fails if `pub` is not exactly the type, curve or parameter
   set `alg` names.
 - `DecryptAny` returns `ctx` errors as they are. Otherwise a total failure is
-  `ErrNoKeyMatched` with the number of keys tried, never per-key errors.
+  `ErrNoKeyMatched` with the number of keys tried and the number skipped because
+  AAD could not be checked, never per-key errors.
+- `BindsAAD` is true for `FILESYSTEM`, GCP and AWS. Vault returns the key's
+  `derived` setting: transit uses `context` only for derived keys.
 - `CreateSigningKeyWithAlgorithm` on an existing key with another algorithm is an
   error. `CreateKeyVersion` keeps the key's algorithm.
 - `internal/mldsamu.Compute(pub, msg)` computes μ as FIPS 204 defines it, with an
@@ -172,8 +186,10 @@ func DecryptAny(ctx context.Context, km KeyManager, ciphertext, aad []byte, keyI
   unsupported-key-type 400 becomes `ErrUnsupportedAlgorithm`.
 - **Azure:** `CreateSigningKeyWithAlgorithm` returns `ErrUnsupportedAlgorithm`
   for anything but `ECDSAP256`.
-- Cloud ML-DSA signers reject `opts.HashFunc() != 0`, so a caller passing a
-  SHA-256 digest gets an error instead of a signature over the digest.
+- ML-DSA signers reject `opts.HashFunc() != 0` and a non-empty context, so a
+  caller passing a SHA-256 digest gets an error.
+- GCP signers require the key's algorithm to be the `_EXTERNAL_MU` variant that
+  matches its public key. AWS signers require `ML_DSA_SHAKE_256`.
 
 ## Phases
 
@@ -210,7 +226,7 @@ func DecryptAny(ctx context.Context, km KeyManager, ciphertext, aad []byte, keyI
 ## Security
 
 `design-security-reviewer` ran on the draft (2026-12-27): 3 blocking, 6 high, 4
-medium, 3 low.
+medium, 3 low. A second pass on the revision found nothing blocking and 1 high.
 
 | Finding | Resolution |
 |---|---|
@@ -226,6 +242,11 @@ medium, 3 low.
 | Environment mutation, leaky SDK errors | D21 |
 | New `get` permission | D22 |
 | Vault error mapping and size limit | Narrow mapping, documented limit, D26 |
+| Second pass: AAD unchecked on Vault and unknown managers (high) | D9: refuse unless confirmed |
+| Second pass: half-configured credential falls back | D15 |
+| Second pass: Premium AES premise checked too late | D28 |
+| Second pass: raw ECDSA `Sign` with `Hash(0)` | D29: documented, not changed, to keep v1.1 behavior |
+| Second pass: old data unreadable once AAD is used | D9 `NoAAD` |
 | GCM IV limit | Docs: rotate well before 2^32 encryptions per key |
 
 ## Rollout

@@ -37,7 +37,7 @@
 **Produces:**
 - `azureauth.Credential() (azcore.TokenCredential, error)`: built once; only success is cached.
 - `azureauth.selectCredential(getenv func(string) string) (selection, error)`, where `selection{kind, tenantID, clientID string}` is what tests assert.
-- `azureauth.SafeError(op string, err error) error`: for `*azcore.ResponseError`, returns text with status and error code only; other errors wrap as usual, so `errors.Is(err, context.Canceled)` holds.
+- `azureauth.SafeError(op string, err error) error`: for `*azcore.ResponseError`, returns text with status and error code only, and for `*azidentity.AuthenticationFailedError`, the credential type and status only; other errors wrap as usual, so `errors.Is(err, context.Canceled)` holds.
 - `azureauth.StatusCode(err error) int`: 0 when unknown; works on the result of `SafeError`.
 
 - [ ] Write `TestSelectCredential`, one row per environment:
@@ -47,18 +47,21 @@
 | `TENANT_ID`, `CLIENT_ID`, `CLIENT_SECRET` | `client-secret` |
 | the same plus certificate and username variables | `client-secret` |
 | `TENANT_ID`, `CLIENT_ID`, `CERTIFICATE_PATH` | `client-certificate` |
-| `TENANT_ID`, `CLIENT_ID`, `CLIENT_CERTIFICATE_PATH` | `client-certificate` |
-| both certificate paths, different values | error naming both variables |
+| `CLIENT_ID`, `CLIENT_CERTIFICATE_PATH` | `managed-identity`: new name not read (D27) |
+| `CLIENT_SECRET` without `TENANT_ID` or `CLIENT_ID` | never `managed-identity` |
+| `CERTIFICATE_PATH` without `CLIENT_ID` | never `managed-identity` |
 | `TENANT_ID`, `CLIENT_ID`, `USERNAME`, `PASSWORD` | `username-password` |
 | `CLIENT_ID` only | `managed-identity`, client ID set |
 | empty | `managed-identity`, system-assigned |
 | `FEDERATED_TOKEN_FILE`, `CLIENT_ID`, `TENANT_ID` | `managed-identity`, client ID set |
 | the same plus `USE_WORKLOAD_IDENTITY=true` | `workload-identity` |
+| `USE_WORKLOAD_IDENTITY=true` without `FEDERATED_TOKEN_FILE` | error |
+| `USE_WORKLOAD_IDENTITY=true` with `CLIENT_SECRET` | error |
 | `ENVIRONMENT=AzureUSGovernmentCloud` | error: public cloud only |
 
 - [ ] Compare each row with `GetAuthorizer` in `go-autorest/autorest/azure/auth`, including which variables each v1.1 step requires. Where they differ, v1.1 wins.
-- [ ] Write `TestSelectCredentialDoesNotSetEnv` (environment unchanged) and `TestLegacyWarning` (names `AZURE_CERTIFICATE_PATH`, omits its value).
-- [ ] Write `TestSafeError`: a `ResponseError` whose body is `secret-body` gives text without it, and `StatusCode` returns 403.
+- [ ] Write `TestSelectCredentialDoesNotSetEnv` (environment unchanged).
+- [ ] Write `TestSafeError`: a `ResponseError` whose body is `secret-body` gives text without it, and `StatusCode` returns 403; the same for an authentication failure.
 - [ ] Run, see them fail, implement, run again.
 - [ ] Move `secrets/azure` to `azsecrets`, one client per vault URL. Keep every existing test assertion; change only the fake transport. Keep the missing-version, nil-value and invalid-vault-name cases.
 - [ ] Gate. Commit `azure: shared credential and secrets on the current SDK`.
@@ -89,21 +92,23 @@
 - `(*KeyVault).BindsAAD(ctx context.Context, keyID string) (bool, error)`.
 
 - [ ] Write envelope tests: layout is exactly `47 42 41 5a 01 | iv | tag | ct`; 32 bytes is an error; 33 bytes gives an empty ct; wrong marker or version `02` is an error; IV of 11 or tag of 15 bytes is an error.
-- [ ] Write key-type tests: `oct` and `oct-HSM` are AES; `RSA` and `RSA-HSM` are RSA; `EC` is an error; 403 is RSA and is not cached; 500 is an error; a second lookup makes no request; an empty version is never cached; entry 257 evicts one.
+- [ ] Write key-type tests: `oct` and `oct-HSM` are AES; `RSA` and `RSA-HSM` are RSA; `EC` is an error; 403 is RSA, looked up again after 5 minutes; 500 is an error and not cached; a second lookup makes no request; an empty version makes no lookup; entry 257 evicts one.
 - [ ] Write provider tests against a fake doing real AES-GCM: round trip with and without AAD; wrong AAD fails; changing any of the first 33 bytes fails; an AES key with an empty version is an error; `testdata/rsa` still decrypts; `Encrypt` on RSA warns once without the key ID.
+- [ ] Write 403 tests: with AAD, `Encrypt` and `BindsAAD` return `ErrKeyTypeUnknown`; on an AES key, the RSA request the fake rejects returns an error and no data.
 - [ ] Write `FuzzEnvelope`: never panics, and anything opened reseals to the same bytes.
 - [ ] Run, see them fail, implement, run again. `make fuzz` picks up the new target.
 - [ ] Gate. Commit `keys/azure: AES-256-GCM for symmetric keys`.
+- [ ] Hold the merge until the owner has run the live Premium check (D28): create an `oct-HSM` key, round trip with AAD, and confirm RSA-OAEP on that key is rejected.
 
 ### PR 2b: `keys.DecryptAny`
 
-**Files:** create `keys/decrypt_any.go`, `decrypt_any_test.go`; modify `keys/example_test.go`.
+**Files:** create `keys/decrypt_any.go`, `decrypt_any_test.go`; modify `keys/example_test.go`, `keys/filesystem.go`, and the GCP, AWS and Vault providers for `BindsAAD`.
 
-**Produces:** `keys.DecryptAny`, `keys.AADBinder`, `keys.ErrNoKeyMatched`, as in the spec.
+**Produces:** `keys.DecryptAny`, `keys.DecryptKey`, `keys.AADBinder`, `keys.ErrNoKeyMatched`, as in the spec.
 
-- [ ] Write tests: first match returns its key ID; second key used after the first fails; zero or nine IDs is an error with no calls; with AAD, a key whose `BindsAAD` is false is never called; without AAD it is; a cancelled context returns `context.Canceled`; total failure satisfies `errors.Is(err, ErrNoKeyMatched)` and contains no provider error text.
+- [ ] Write tests: first match returns its key ID; second key used after the first fails; zero or nine IDs is an error with no calls; with AAD, a key whose `BindsAAD` is false or unknown, or whose manager lacks it, is never called; `NoAAD` keys are called with nil AAD; without AAD every key is called; Vault reports `derived`; a cancelled context returns `context.Canceled`; total failure satisfies `errors.Is(err, ErrNoKeyMatched)` and contains no provider error text.
 - [ ] Write `ExampleDecryptAny` using two `FILESYSTEM` keys.
-- [ ] Write a `keys/azure` test: an RSA ciphertext and an AES ciphertext both decrypt with `DecryptAny(aesID, rsaID)`.
+- [ ] Write a `keys/azure` test: an RSA ciphertext and an AES ciphertext both decrypt with `DecryptAny`, with AAD for the AES key and `NoAAD` for the RSA key.
 - [ ] Run, see them fail, implement, run again. Gate. Commit `keys: add DecryptAny for moving between keys`.
 
 ## Phase 3: ML-DSA signing
@@ -112,12 +117,12 @@
 
 **Files:** create `keys/algorithm.go`, `sign.go`, `sign_test.go`, `internal/mldsamu/mu.go`, `mu_test.go`; modify `keys/filesystem.go`, `keys_test.go`, `fuzz_test.go`; create `keys/testdata/v1.1-signing/`.
 
-**Produces:** `Algorithm` and its constants, `ErrUnsupportedAlgorithm`, `ErrProtectionLevelUnavailable`, `SigningKeyAlgorithmCreator`, `Sign`, `Verify`, `(*Filesystem).CreateSigningKeyWithAlgorithm`, `mldsamu.Compute(pub *mldsa.PublicKey, msg []byte) []byte`, and `mldsamu.CheckOpts(opts crypto.SignerOpts) error` (nil and zero hash pass).
+**Produces:** `Algorithm` and its constants, `ErrUnsupportedAlgorithm`, `ErrProtectionLevelUnavailable`, `SigningKeyAlgorithmCreator`, `Sign`, `Verify`, `(*Filesystem).CreateSigningKeyWithAlgorithm`, `mldsamu.Compute(pub *mldsa.PublicKey, msg []byte) []byte`, and `mldsamu.CheckOpts(opts crypto.SignerOpts) error` (nil and zero hash pass; a non-empty context fails).
 
 - [ ] Copy a signing key directory created by v1.1.5 into `testdata`. Write `TestFilesystemReadsV11Key`: lists, signs and rotates to another ECDSA version.
 - [ ] Write μ tests: for all three parameter sets and messages of 0 B, 4 KiB and 1 MiB, signing `Compute` output with `crypto.MLDSAMu` verifies with `mldsa.Verify` on the original message. `Compute` is `SHAKE256(SHAKE256(pk, 64) || 0x00 || 0x00 || msg, 64)`.
 - [ ] Write `Sign`/`Verify` tests: round trip per algorithm; two messages sharing their first 32 bytes do not verify for each other; every mismatched `pub`/`alg` pair fails, including P-384 and ML-DSA-44 against `MLDSA65`; Ed25519 returns `ErrUnsupportedAlgorithm`.
-- [ ] Write `FILESYSTEM` tests: metadata is `{"t":"signing","a":"ML_DSA_65"}`; rotation keeps the algorithm; a file not matching its metadata is rejected; recreating with another algorithm is an error; `crypto.SHA256` options are rejected; `CreateSigningKey` still writes v1.1-compatible metadata and SEC 1 DER.
+- [ ] Write `FILESYSTEM` tests: metadata is `{"t":"signing","a":"ML_DSA_65"}`; rotation keeps the algorithm; a file not matching its metadata fails the listing, as an unreadable version does today; recreating with another algorithm is an error; `crypto.SHA256` options are rejected; `CreateSigningKey` still writes v1.1-compatible metadata and SEC 1 DER.
 - [ ] Run, see them fail, implement, run again. Gate. Commit `keys: ML-DSA signing for FILESYSTEM, with Sign and Verify helpers`.
 
 ### PR 3b: GCP
@@ -125,7 +130,7 @@
 **Files:** create `keys/gcp/mldsa.go`, `gcp_test.go` (in-process gRPC fake); modify `keys/gcp/gcp.go`.
 
 - [ ] Fake: `CreateCryptoKey`, `GetCryptoKey`, `GetPublicKey` (PEM), `AsymmetricSign` signing `digest.external_mu` with a real key.
-- [ ] Tests: each algorithm maps to its `_EXTERNAL_MU` enum at SOFTWARE; with `CreateHSMKeys`, `ErrProtectionLevelUnavailable` and no create call; an existing key with another algorithm is an error; `keys.Verify` accepts signatures for 0 B, 4 KiB and 1 MiB; a bad CRC32C, a wrong public key or a corrupted signature is an error; ECDSA keys still use `gcpkms`; ECDSA creation sends an unchanged request.
+- [ ] Tests: each algorithm maps to its `_EXTERNAL_MU` enum at SOFTWARE; with `CreateHSMKeys`, `ErrProtectionLevelUnavailable` and no create call; an existing key with another algorithm is an error; `keys.Verify` accepts signatures for 0 B, 4 KiB and 1 MiB; a bad CRC32C, a wrong public key or a corrupted signature is an error; a plain `PQ_SIGN_ML_DSA_65` key is a clear error; ECDSA keys still use `gcpkms`; ECDSA creation sends an unchanged request.
 - [ ] Run, see them fail, implement, run again. Gate. Commit `keys/gcp: ML-DSA signing`.
 
 ### PR 3c: AWS
@@ -153,15 +158,15 @@
 
 - [ ] Document per provider what is quantum-safe, including that Azure signing is not.
 - [ ] Release notes cover: upgrade order, `azure.NewSigner`, environment variables, `get` permission for AES keys, GCP software-only keys, 2^32 limit per AES key, downgrade, and that re-encrypting does not protect copies already taken.
-- [ ] Live checks: Azure with each v1.1 credential type in use, an RSA key without `get`, and a Premium AES key; GCP, AWS and Vault Enterprise create (where supported), sign and verify.
+- [ ] Live checks: Azure with each v1.1 credential type in use, an RSA key and an AES key without `get`, and a Premium AES key; GCP, AWS and Vault Enterprise create (where supported), sign and verify.
 - [ ] Gate. Commit `docs: post-quantum keys and v1.2.0 release notes`.
 
 ### PR 4b: upgrade skill
 
 **Files:** modify `skills/go-bananas-upgrade/SKILL.md`; create a sample app under `skills/go-bananas-upgrade/testdata/v1.1-app/` if the skill layout allows it, otherwise in the scratchpad.
 
-- [ ] Add a v1.1.x → v1.2.0 section in the existing per-version format: find (`azure.NewSigner`, Azure `Encrypt`/`Decrypt`, `ecdsa.Verify*`, `CreateSigningKey`, Azure environment variables), fix, verify. Separate **required** changes from **opt-in** ones.
-- [ ] Opt-in Azure flow: upgrade every instance; create the AES key; switch `Encrypt`; read with `DecryptAny(new, old)`; re-encrypt; confirm nothing uses the old key; only then retire it. The skill asks before any step that creates or disables a key.
+- [ ] Add a v1.1.x → v1.2.0 section in the existing per-version format: find (`azure.NewSigner`, `Sign` with `crypto.Hash(0)`, Azure `Encrypt`/`Decrypt`, `ecdsa.Verify*`, `CreateSigningKey`, Azure environment variables), fix, verify. Separate **required** changes from **opt-in** ones.
+- [ ] Opt-in Azure flow: upgrade every instance; create the AES key; switch `Encrypt`; read with `DecryptAny`, marking the old key `NoAAD`; re-encrypt; remove the old key from the list; confirm nothing uses the old key; only then retire it. The skill asks before any step that creates or disables a key.
 - [ ] Opt-in signing flow: upgrade every verifier; publish the new public key; switch the signer; keep the old key until its signatures expire.
 - [ ] Run the skill on the sample app and confirm it finds each planted call site and proposes the right fix.
 - [ ] Gate. Commit `skills: v1.1 to v1.2 upgrade`.
