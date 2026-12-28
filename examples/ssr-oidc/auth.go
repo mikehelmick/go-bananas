@@ -20,6 +20,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -237,6 +238,13 @@ func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := idToken.Claims(&claims); err != nil {
 		response.InternalError(w, r, o.renderer, err)
+		return
+	}
+
+	// The subject is the user's identity, and OpenID Connect requires it. The
+	// oidc package does not check it.
+	if idToken.Subject == "" {
+		response.InternalError(w, r, o.renderer, errors.New("id token has no subject"))
 		return
 	}
 

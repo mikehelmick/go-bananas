@@ -1039,6 +1039,17 @@ func TestCallbackFailureClearsFlowState(t *testing.T) {
 			wantCode:     http.StatusBadRequest,
 			wantExchange: true,
 		},
+		{
+			// OpenID Connect Core requires sub. Without one, all such users
+			// would share an identity.
+			name:   "empty subject",
+			claims: map[string]any{"sub": ""},
+			callback: func(t *testing.T, client *http.Client, authURL *url.URL) *url.URL {
+				return authorizeAt(t, client, authURL)
+			},
+			wantCode:     http.StatusInternalServerError,
+			wantExchange: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			idp := newFakeIDP(t, tc.claims)
