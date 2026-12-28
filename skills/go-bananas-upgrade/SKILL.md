@@ -501,8 +501,7 @@ until you opt in.
 
 The entries come in four groups. Finish the first two before you offer the others:
 
-- **Required (R1–R5):** what the upgrade itself can break. An app that uses
-  neither Azure provider nor hand-made `FILESYSTEM` signing keys has nothing here.
+- **Required (R1–R7):** what the upgrade itself can break. R1–R4 are about Azure.
 - **Check (C1, C2):** problems that exist on v1.1 too. v1.2.0 doesn't fix them,
   but adds the tools to.
 - **Opt-in (B1, B2):** browser defenses. Recommend them to every app that serves
@@ -645,6 +644,33 @@ identity. Most setups that could now reach a different identity are errors inste
   unaffected, and so is a key file with no `metadata` next to it.
 - Fix: ask the user whether such keys exist; don't read key files. **[decision]**
   replace the key with a P-256 key from `CreateKeyVersion`.
+
+**R6. Static files behind `RequireSession` lose CDN caching.** (Also in v1.1.6.)
+
+- Grep: `grep -rnE --include='*.go' 'ConfigureStaticAssets|RequireSession|RequireNamedSession|Cache-Control' .`
+- Affected if a CDN or proxy caches the app's responses, and static files or other
+  public pages are on a router that uses `RequireSession`. Every response with a
+  session cookie is now `Cache-Control: private`. Nothing breaks, but the CDN stops
+  caching them.
+- Fix: register those routes on the outer router, and put `RequireSession` and what
+  follows it on a subrouter (`app := r.NewRoute().Subrouter()`), as in the
+  `go-bananas-middleware` skill. Make sure that no page that needs a session or CSRF
+  ends up on the outer router.
+- Before the upgrade, those files were sent with the cookie and marked public. Tell
+  the user to purge the CDN's cache, and ask whether it stores responses with
+  `Set-Cookie`. If it does, sessions may have been exposed: rotating the cookie keys
+  signs everyone out. **[decision]**
+
+**R7. Key provider details: Vault digests, Google signer type, error text.**
+
+- Grep: `grep -rnE --include='*.go' 'gcpkms\.Signer|vaultapi\.ResponseError|permission denied|err\.Error\(\)' .`
+- Affected if the app:
+  - asserts a signer to `*gcpkms.Signer`. For an ECDSA key it now fails. Use the
+    `crypto.Signer` interface.
+  - signs a whole message with a Vault key. It now gets an error. See C2: this is a
+    security bug today.
+  - matches text in Vault or AWS errors. The response body is no longer in it. Use
+    `errors.As` with the SDK's type and check the status or code.
 
 ### Check: these already matter on v1.1
 

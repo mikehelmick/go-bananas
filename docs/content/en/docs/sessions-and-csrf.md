@@ -179,6 +179,11 @@ In a template:
 
 Duplicate messages are de-duplicated, so adding the same text twice shows it once.
 
+Limit the length of anything a visitor sends before you put it in a flash message or
+the session. The session cookie holds about 4 KB. If it gets larger, it can't be
+saved and the visitor gets a 500. A long value that stays in the session, such as a
+return URL, can keep causing that until the visitor clears the cookie.
+
 ## CSRF
 
 Install `HandleCSRF` **after** `RequireSession`. It stores a per-session token,

@@ -60,6 +60,9 @@ func Sign(signer crypto.Signer, msg []byte) ([]byte, error) {
 // alg is the algorithm the caller expects. It must come from the caller's own
 // configuration, never from the signed data or from the key. Verify fails if pub
 // is not exactly the type, curve or parameter set alg names.
+//
+// Do not use a signature as an ID or to detect replays: anyone can turn a valid
+// ECDSA signature into a second one that is also valid for the same message.
 func Verify(pub crypto.PublicKey, alg Algorithm, msg, sig []byte) error {
 	if err := checkAlgorithm(alg); err != nil {
 		return err

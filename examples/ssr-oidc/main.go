@@ -472,8 +472,11 @@ func (a *app) handleAdmin(w http.ResponseWriter, r *http.Request) {
 // messageForm is the home page's contact form. The "form" tags drive binding
 // (and become the keys of any validation Errors); the "validate" tags drive
 // declarative validation via form.Bind.
+//
+// Name goes into a flash message, and so into the session cookie, which holds
+// about 4 KB. Its limit keeps the cookie small enough to save.
 type messageForm struct {
-	Name    string `form:"name"    validate:"required"`
+	Name    string `form:"name"    validate:"required,max=100"`
 	Email   string `form:"email"   validate:"required,email"`
 	Message string `form:"message" validate:"required,min=3"`
 }
