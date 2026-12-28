@@ -2,7 +2,7 @@
 
 > **For agentic workers:** execute with `design-process:build`. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Opt-in AES-256-GCM on Azure Key Vault and opt-in ML-DSA signing, with no behavior change for keys that already exist.
+**Goal:** Opt-in AES-256-GCM on Azure Key Vault and opt-in ML-DSA signing on `FILESYSTEM`, GCP and AWS, with no behavior change for keys that already exist.
 
 **Architecture:** Azure providers move to the current SDK with one shared credential. `keys` gains small optional interfaces and helpers. Each cloud ML-DSA signer computes μ locally, sends it to the KMS, and verifies the result.
 
@@ -25,13 +25,13 @@
 1. A v1.1 Azure identity without `get` on keys must keep encrypting and decrypting with RSA (1b, 2a).
 2. A user-assigned managed identity must stay the one selected by `AZURE_CLIENT_ID` (1a).
 3. A `FILESYSTEM` key directory written by v1.1 must list, sign and rotate unchanged (3a).
-4. A caller passing a SHA-256 digest to an ML-DSA signer must get an error (3a to 3d).
+4. A caller passing a SHA-256 digest to an ML-DSA signer must get an error (3a to 3c).
 5. A truncated or modified `GBAZ` ciphertext must return an error and never panic (2a).
 
 ## Stack order
 
-1a, 1b, 2b, 3a, 3b, 3c, 2a, 3d, 4a, 4b. PRs 2a and 3d wait for live checks (D28,
-D26), so they sit above the PRs that do not.
+1a, 1b, 2b, 3a, 3b, 3c, 2a, 4a, 4b. PR 2a waits for a live check (D28), so it sits
+above the PRs that do not. PR 3d is not in v1.2.0 (D26).
 
 ## Phase 1: Azure on the new SDK
 
@@ -146,14 +146,18 @@ D26), so they sit above the PRs that do not.
 - [ ] Tests: signatures verify for all sizes and parameter sets; `Sign` uses the ARN returned by `GetPublicKey` even when opened by alias; a wrong or corrupted signature is an error; `crypto.SHA256` options are rejected; ECDSA keys still use `awskms`.
 - [ ] Run, see them fail, implement, run again. Gate. Commit `keys/aws: ML-DSA signing`.
 
-### PR 3d: Vault Enterprise
+### PR 3d: Vault Enterprise (dropped from v1.2.0)
+
+Dropped on 2026-12-27: there is no Vault Enterprise server to run the live check on
+(D26). The code is kept on local branch `pq/3d-vault`. The steps below are for a
+later release.
 
 **Files:** create `keys/vault/mldsa.go`, `mldsa_test.go`; modify `keys/vault/vault.go`.
 
 - [ ] Confirm the create, read and sign fields and the public key encoding against the transit API docs, and record them in the test fake.
 - [ ] Tests: create sends `type: ml-dsa` and `parameter_set: 65`; versions list with ML-DSA public keys; sign pins `key_version`; the signature verifies; only the unsupported-type 400 becomes `ErrUnsupportedAlgorithm`, and 403 stays an authorization error; ECDSA requests are unchanged.
 - [ ] Run, see them fail, implement, run again. Gate. Commit `keys/vault: ML-DSA signing on Enterprise`.
-- [ ] Hold the merge until the live Enterprise check below passes (D26).
+- [ ] Hold the merge until a live check on Vault Enterprise passes (D26): create, sign and verify with each parameter set.
 
 ## Phase 4: docs and skill
 
@@ -163,7 +167,7 @@ D26), so they sit above the PRs that do not.
 
 - [ ] Document per provider what is quantum-safe, including that Azure signing is not.
 - [ ] Release notes cover: upgrade order, `azure.NewSigner`, environment variables, `get` permission for AES keys, GCP software-only keys, 2^32 limit per AES key, downgrade, and that re-encrypting does not protect copies already taken.
-- [ ] Live checks: Azure with each v1.1 credential type in use, an RSA key and an AES key without `get`, and a Premium AES key; GCP, AWS and Vault Enterprise create (where supported), sign and verify.
+- [ ] Live checks: Azure with each v1.1 credential type in use, an RSA key and an AES key without `get`, and a Premium AES key; GCP and AWS create (where supported), sign and verify.
 - [ ] Gate. Commit `docs: post-quantum keys and v1.2.0 release notes`.
 
 ### PR 4b: upgrade skill
@@ -171,7 +175,7 @@ D26), so they sit above the PRs that do not.
 **Files:** modify `skills/go-bananas-upgrade/SKILL.md`; create a sample app under `skills/go-bananas-upgrade/testdata/v1.1-app/` if the skill layout allows it, otherwise in the scratchpad.
 
 - [ ] Add a v1.1.x → v1.2.0 section in the existing per-version format: find (`azure.NewSigner`, `Sign` with `crypto.Hash(0)`, Azure `Encrypt`/`Decrypt`, `ecdsa.Verify*`, `CreateSigningKey`, Azure environment variables), fix, verify. Separate **required** changes from **opt-in** ones.
-- [ ] Opt-in Azure flow: upgrade every instance; create the AES key; switch `Encrypt`; read with `DecryptAny`, marking the old key `NoAAD`; re-encrypt; remove the old key from the list; confirm nothing uses the old key; only then retire it. The skill asks before any step that creates or disables a key.
+- [ ] Opt-in Azure flow: upgrade every instance; create the AES key; deploy `DecryptAny` everywhere, marking the old key `NoAAD`; only then switch `Encrypt`; re-encrypt; remove the old key from the list; confirm nothing uses the old key; only then retire it. The skill asks before any step that creates or disables a key.
 - [ ] Opt-in signing flow: upgrade every verifier; publish the new public key; switch the signer; keep the old key until its signatures expire.
 - [ ] Run the skill on the sample app and confirm it finds each planted call site and proposes the right fix.
 - [ ] Gate. Commit `skills: v1.1 to v1.2 upgrade`.

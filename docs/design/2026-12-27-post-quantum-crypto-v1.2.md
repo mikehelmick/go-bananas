@@ -6,7 +6,7 @@ Status: approved · Author: Mike Helmick · 2026-12-27
 
 Apps can use quantum-safe keys for every `keys` operation the providers allow:
 AES-256-GCM encryption on Azure Key Vault, and ML-DSA signing on `FILESYSTEM`,
-GCP, AWS and Vault Enterprise. Moving to AES protects data written from then on;
+GCP and AWS. Vault ML-DSA is not in v1.2.0 (D26). Moving to AES protects data written from then on;
 ciphertext an attacker has already copied stays exposed. Apps already in production keep working
 unchanged after upgrading, and have a documented, skill-assisted path to opt in.
 
@@ -33,7 +33,7 @@ Provider support, from vendor docs (2026-12):
 | `FILESYSTEM` | `crypto/mldsa` (Go 1.27) | PKCS#8 / SPKI supported by `crypto/x509` |
 | GCP KMS | `PQ_SIGN_ML_DSA_{44,65,87}[_EXTERNAL_MU]` | Software protection only; raw input up to 64 KiB |
 | AWS KMS | `ML_DSA_{44,65,87}`, `ML_DSA_SHAKE_256` | `MessageType: EXTERNAL_MU` takes exactly 64 bytes; RAW is capped at 4096 |
-| Vault transit | `type: ml-dsa`, `parameter_set` 44/65/87 | Enterprise only |
+| Vault transit | `type: ml-dsa`, `parameter_set` 44/65/87 | Enterprise only; not in v1.2.0 (D26) |
 | Azure Key Vault | none | Quantum-safe encryption only via `oct-HSM` AES keys (Premium or Managed HSM) |
 
 The Azure packages use the old `services/keyvault/v7.0` SDK on the deprecated
@@ -57,7 +57,7 @@ The Azure packages use the old `services/keyvault/v7.0` SDK on the deprecated
 | D11 | Algorithm values `keys.ECDSAP256`, `keys.MLDSA44`, `keys.MLDSA65`, `keys.MLDSA87`. Docs recommend ML-DSA-65. | two-way |
 | D12 | `FILESYSTEM` stores ML-DSA keys as PKCS#8 DER. Superseded in part by D17: the algorithm comes from metadata, not from sniffing the file. | one-way |
 | D13 | AWS ML-DSA gets its own signer (`EXTERNAL_MU`); `lstoll/awskms` stays for ECDSA. | two-way |
-| D14 | Vault ML-DSA is Enterprise only (`type: ml-dsa`); community Vault returns a clear error. Providers without ML-DSA return `keys.ErrUnsupportedAlgorithm`. | two-way |
+| D14 | Vault ML-DSA is Enterprise only (`type: ml-dsa`). Dropped from v1.2.0 on 2026-12-27 (D26). Vault and AWS do not implement `keys.SigningKeyAlgorithmCreator`. Azure does, and returns `keys.ErrUnsupportedAlgorithm` for everything but ECDSA P-256. | two-way |
 | D15 | The Azure credential is the first one configured, in v1.1 order: client secret, client certificate, username/password, then managed identity using `AZURE_CLIENT_ID` when set. Workload identity is used only with `AZURE_USE_WORKLOAD_IDENTITY=true`; combining it with another credential, or an incomplete setup, is an error. A partly configured credential never falls back to managed identity. Developer-tool credentials are never used. | one-way |
 | D16 | The `GBAZ` marker and version are authenticated: the AAD sent to Azure is `"GBAZ" \|\| 0x01 \|\| caller AAD`. | one-way |
 | D17 | `FILESYSTEM` metadata gains `"a"`, the algorithm. Missing means `ECDSA_P256`. Existing files stay SEC 1 DER. A version that does not match its metadata is rejected. A key without a metadata file is read as in v1.1. | one-way |
@@ -69,10 +69,10 @@ The Azure packages use the old `services/keyvault/v7.0` SDK on the deprecated
 | D23 | AWS ML-DSA keys are created outside the framework, as AWS signing keys are today. `NewSigner` detects the key spec. | two-way |
 | D24 | `azure.NewSigner` takes `*azkeys.Client` instead of the old SDK's `*keyvault.BaseClient`. | one-way |
 | D25 | AES keys need an explicit key version. An empty version skips the lookup and uses the RSA path, as v1.1 did. | two-way |
-| D26 | Vault ML-DSA merges only after a run against real Vault Enterprise; otherwise it drops out of v1.2.0. | two-way |
+| D26 | Vault ML-DSA merges only after a run against real Vault Enterprise; otherwise it drops out of v1.2.0. **Dropped on 2026-12-27:** the owner has no Enterprise server to test on. The code is kept on local branch `pq/3d-vault`. In v1.2.0 Vault signing stays ECDSA P-256. | two-way |
 | D27 | The v1.1 variable names stay the supported ones and the `azidentity` certificate names are not read, so a variable set for other code cannot change the identity. | two-way |
 | D28 | PR 2a merges only after a live AES-GCM check on a Key Vault Premium key, because D8 and D16 cannot change later. If Premium has no AES keys, phase 2 stops and Managed HSM addressing comes back to the owner. | two-way |
-| D29 | Existing ECDSA signers are not changed or wrapped, so v1.1 callers see no difference. Docs and the skill point to `keys.Sign` and flag `Sign` calls with `crypto.Hash(0)`. | two-way |
+| D29 | Existing ECDSA signers are not changed or wrapped, so v1.1 callers see no difference. Docs and the skill point to `keys.Sign` and flag `Sign` calls with nil options or `crypto.Hash(0)`. On Go 1.27.5, `crypto/ecdsa` signs a 32-byte prefix with nil options and returns an error with `crypto.Hash(0)`. | two-way |
 | D30 | Managed identity setups where the new SDK would use a different endpoint than v1.1, and so maybe another identity, fail at startup with a clear error: Service Fabric, Azure Arc, and `IDENTITY_ENDPOINT` without `MSI_ENDPOINT`. Cloud Shell with `AZURE_CLIENT_ID` also fails, because the SDK rejects it. Owner approved 2026-12-27. | two-way |
 | D31 | `AZURE_USERNAME` or `AZURE_PASSWORD` alone, or `AZURE_CERTIFICATE_PASSWORD` without a path, still selects managed identity, as v1.1 did, with a warning. These are the exceptions to D15's rule on partly configured credentials. | two-way |
 | D32 | Vault ignores AAD on transit keys that are not derived. v1.2.0 documents this and the upgrade skill checks for it; `Encrypt` and `Decrypt` do not change (D3). `DecryptAny` skips such keys when AAD is passed. | two-way |
@@ -189,11 +189,9 @@ func DecryptAny(ctx context.Context, km KeyManager, ciphertext, aad []byte, try 
   `ML_DSA_*` key specs, pinned to the returned key ARN. The
   signer computes μ and calls `Sign` with `ML_DSA_SHAKE_256` and
   `MessageType: EXTERNAL_MU`.
-- **Vault Enterprise:** create with `type: ml-dsa`, `parameter_set`. Sign sends
-  the base64 message, so Vault's request size limit applies. Only Vault's
-  unsupported-key-type 400 becomes `ErrUnsupportedAlgorithm`.
-- **Azure:** `CreateSigningKeyWithAlgorithm` returns `ErrUnsupportedAlgorithm`
-  for anything but `ECDSAP256`.
+- **Vault:** not in v1.2.0 (D26).
+- **Azure:** no ML-DSA. `CreateSigningKeyWithAlgorithm` returns
+  `ErrUnsupportedAlgorithm` for anything but `ECDSAP256`.
 - ML-DSA signers reject `opts.HashFunc() != 0` and a non-empty context, so a
   caller passing a SHA-256 digest gets an error.
 - GCP signers require the key's algorithm to be the `_EXTERNAL_MU` variant that
@@ -208,9 +206,9 @@ func DecryptAny(ctx context.Context, km KeyManager, ciphertext, aad []byte, try 
    key decrypts, old RSA ciphertexts still decrypt, and `DecryptAny` reads both
    after a key switch. PRs: 2a AES-GCM + `GBAZ` format; 2b `keys.DecryptAny`.
 3. **ML-DSA signing** — works when: a key created with `MLDSA65` signs a message
-   and `crypto/mldsa` verifies it (any size, except Vault's request limit). PRs: 3a algorithm
-   types, interface, `keys.Verify`, `FILESYSTEM`; 3b GCP; 3c AWS; 3d Vault
-   Enterprise.
+   and `crypto/mldsa` verifies it, at any size. PRs: 3a algorithm types,
+   interface, `keys.Verify`, `FILESYSTEM`; 3b GCP; 3c AWS. 3d (Vault Enterprise)
+   was built and then dropped from v1.2.0 (D26).
 4. **v1.2.0 docs and skill** — works when: the upgrade skill finds Azure keys
    and signing call sites in a sample app and walks through opting in. PRs: 4a
    docs, `SECURITY.md`, release notes; 4b upgrade skill section.
@@ -249,7 +247,7 @@ medium, 3 low. A second pass on the revision found nothing blocking and 1 high.
 | Filesystem format and missing algorithm | D17 |
 | Environment mutation, leaky SDK errors | D21 |
 | New `get` permission | D22 |
-| Vault error mapping and size limit | Narrow mapping, documented limit, D26 |
+| Vault error mapping and size limit | Not in v1.2.0 (D26) |
 | Second pass: AAD unchecked on Vault and unknown managers (high) | D9: refuse unless confirmed |
 | Second pass: half-configured credential falls back | D15 |
 | Second pass: Premium AES premise checked too late | D28 |
@@ -281,6 +279,7 @@ medium, 3 low. A second pass on the revision found nothing blocking and 1 high.
 - **Order for production:** upgrade every instance and every verifier to v1.2.0
   first. Only then create AES or ML-DSA keys and point configuration at them.
   v1.1.x cannot read either, and can fail listing a key with ML-DSA versions.
+  Vault apps have no new key type to move to in v1.2.0.
 - **Downgrade:** v1.1.x reads everything v1.2.0 writes for keys that did not opt
   in. Once an app writes AES-format Azure ciphertexts or creates ML-DSA keys,
   v1.1.x cannot read or use them; the release notes say so. To go back,
@@ -289,6 +288,7 @@ medium, 3 low. A second pass on the revision found nothing blocking and 1 high.
 ## Open questions (agreed to stay open)
 
 - **Live cloud testing** — CI has no cloud credentials, so a manual pre-release
-  checklist covers real GCP, AWS, Vault Enterprise and Azure Premium keys.
+  checklist covers real GCP and AWS keys and an Azure Key Vault Premium vault.
 - **Azure signing** — stays ECDSA until Key Vault offers ML-DSA; documented.
+- **Vault signing** — stays ECDSA until ML-DSA can be tested on Vault Enterprise.
 - **Downgrade after opting in** — not supported; documented in release notes.
