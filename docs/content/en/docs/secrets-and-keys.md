@@ -110,8 +110,8 @@ if err := keys.Verify(pub, keys.MLDSA65, msg, sig); err != nil {
   directly verify with `keys.Verify` and `keys.ECDSAP256`.
 - Avoid calling `signer.Sign` directly. An ML-DSA signer returns an error if you
   pass `crypto.SHA256`, but with nil options it signs a digest as if it were the
-  message. Some ECDSA signers, given a whole message and nil options, sign only
-  its first 32 bytes.
+  message. An ECDSA signer takes a digest. go-bananas signers refuse most other
+  input, but a message that happens to be 32, 48 or 64 bytes long looks like one.
 
 ### Create an ML-DSA key
 

@@ -101,7 +101,9 @@ func (k *Filesystem) keyID(pth string) string {
 
 // NewSigner returns a signer for the private key stored at keyID, which must use
 // the algorithm its signing key was created with. ML-DSA signers sign the whole
-// message, so they reject hash options and context strings; see [Sign].
+// message, so they reject hash options and context strings. ECDSA signers sign a
+// digest, and reject an input that is not as long as a SHA-256, SHA-384 or SHA-512
+// digest. See [Sign].
 func (k *Filesystem) NewSigner(_ context.Context, keyID string) (crypto.Signer, error) {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
@@ -123,7 +125,7 @@ func (k *Filesystem) NewSigner(_ context.Context, keyID string) (crypto.Signer, 
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse signing key: %w", err)
 		}
-		return pk, nil
+		return &filesystemECDSASigner{key: pk}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -547,7 +549,7 @@ func parseSigningKey(b []byte, alg Algorithm) (crypto.Signer, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse signing key: %w", err)
 		}
-		signer = pk
+		signer = &filesystemECDSASigner{key: pk}
 	}
 
 	got, err := publicKeyAlgorithm(signer.Public())
@@ -558,6 +560,27 @@ func parseSigningKey(b []byte, alg Algorithm) (crypto.Signer, error) {
 		return nil, fmt.Errorf("signing key is %s, not %s", got, alg)
 	}
 	return signer, nil
+}
+
+// filesystemECDSASigner is an [ecdsa.PrivateKey] that refuses to sign a message in
+// place of a digest. With nil options, the private key would sign only the first
+// bytes of it.
+type filesystemECDSASigner struct {
+	key *ecdsa.PrivateKey
+}
+
+func (s *filesystemECDSASigner) Public() crypto.PublicKey { return s.key.Public() }
+
+func (s *filesystemECDSASigner) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	// With a hash in opts, the private key checks the length itself.
+	if opts == nil {
+		switch len(digest) {
+		case crypto.SHA256.Size(), crypto.SHA384.Size(), crypto.SHA512.Size():
+		default:
+			return nil, fmt.Errorf("input is %d bytes, not a SHA-256, SHA-384 or SHA-512 digest", len(digest))
+		}
+	}
+	return s.key.Sign(random, digest, opts)
 }
 
 // filesystemMLDSASigner narrows [mldsa.PrivateKey] to the options every ML-DSA

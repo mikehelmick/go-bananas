@@ -614,7 +614,7 @@ func FuzzFilesystemMetadata(f *testing.F) {
 			if openErr != nil {
 				return false
 			}
-			if _, ok := signer.(*ecdsa.PrivateKey); !ok {
+			if _, ok := signer.Public().(*ecdsa.PublicKey); !ok {
 				t.Fatalf("a key without metadata opened as %T", signer)
 			}
 			return true

@@ -31,6 +31,7 @@ settings.
 | D17 | Remote ECDSA signatures are verified against the signer's public key before they are returned, as ML-DSA signatures already are. This replaces D29 of the post-quantum design for the cloud signers. | two-way |
 | D18 | v1.1.6 has only the session-cookie caching fix (GHSA-wxmr-332r-c49g) and the example app's admin-email fix, so that it is quick to review and safe to install. The other fixes ship in v1.2.0 only, and the release notes say so. Changed on 2026-12-28; before, every security fix was to ship in v1.1.6. | one-way |
 | D19 | v1.1.6 waits for the fuzz run, in case that finds another fix for it. Until then the fixes stay local. | two-way |
+| D20 | A `FILESYSTEM` ECDSA signer refuses input that is not as long as a digest, like the Vault signer. It is a wrapper, no longer an `*ecdsa.PrivateKey`. Added on 2026-12-28 at the owner's request. This replaces the rest of D29 of the post-quantum design. | one-way once released |
 
 ## Design
 

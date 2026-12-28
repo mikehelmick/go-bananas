@@ -661,13 +661,16 @@ identity. Most setups that could now reach a different identity are errors inste
   `Set-Cookie`. If it does, sessions may have been exposed: rotating the cookie keys
   signs everyone out. **[decision]**
 
-**R7. Key provider details: Vault digests, Google signer type, error text.**
+**R7. Key provider details: digest lengths, signer types, error text.**
 
-- Grep: `grep -rnE --include='*.go' 'gcpkms\.Signer|vaultapi\.ResponseError|permission denied|err\.Error\(\)' .`
+- Grep: `grep -rnE --include='*.go' 'gcpkms\.Signer|ecdsa\.PrivateKey|vaultapi\.ResponseError|permission denied|err\.Error\(\)' .`
 - Affected if the app:
-  - asserts a signer to `*gcpkms.Signer`. For an ECDSA key it now fails. Use the
-    `crypto.Signer` interface.
-  - signs a whole message with a Vault key. It now gets an error, unless the message
+  - asserts a signer to `*gcpkms.Signer`, or a `FILESYSTEM` signer to
+    `*ecdsa.PrivateKey`. For an ECDSA key it now fails, and an assertion without
+    `, ok` panics. Use the `crypto.Signer` interface. A JWT library that needs an
+    `*ecdsa.PrivateKey` already failed with cloud keys: use one that takes a
+    `crypto.Signer`.
+  - signs a whole message with a Vault or `FILESYSTEM` key. It now gets an error, unless the message
     is as long as the hash in the options, or exactly 32, 48 or 64 bytes long if they
     name none. See C2: this is a security bug today.
   - matches text in Vault or AWS errors. The response body is no longer in it, except
@@ -726,8 +729,8 @@ identity. Most setups that could now reach a different identity are errors inste
   | A SHA-256 digest, options nil or `crypto.Hash(0)` | Works, or fails as above | **Signs the digest as if it were the message**, so `keys.Verify` rejects it |
   | A SHA-256 digest, `crypto.SHA256` | Correct | Returns an error |
 
-  On v1.2.0, Vault refuses a message unless it is 32, 48 or 64 bytes long (R7).
-  `FILESYSTEM` has not changed.
+  On v1.2.0, Vault and `FILESYSTEM` refuse a message unless it is 32, 48 or 64 bytes
+  long (R7).
 
 - Fix: `keys.Sign` hashes as the key needs. Pass the **message**, not a digest:
 
@@ -975,7 +978,7 @@ exists. Re-encrypting protects from then on, **not** copies already taken; say s
 - Affected if the value comes from `signer.Public()` or is a go-bananas signer. For
   an ML-DSA key, `Public()` returns `*mldsa.PublicKey`, and the signer is never a
   standard library private key. An assertion without `, ok` **panics**. An
-  assertion to `*ecdsa.PrivateKey` already fails for every cloud provider.
+  assertion to `*ecdsa.PrivateKey` fails for every provider (R7).
 - Fix: keep `crypto.PublicKey` and `crypto.Signer` as the types and call
   `keys.Verify` and `keys.Sign`. Where the kind matters, use a type switch with a
   `*mldsa.PublicKey` case (`crypto/mldsa`) and an error in `default`.

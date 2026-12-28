@@ -31,8 +31,8 @@ var errInvalidSignature = errors.New("keys: invalid signature")
 // digest. Any other key is [ErrUnsupportedAlgorithm].
 //
 // Prefer Sign to calling the signer directly. It is easy to pass a signer the
-// wrong options, and some ECDSA signers sign only the first 32 bytes of a message
-// passed with nil options. Check the result with [Verify].
+// wrong options, and some ECDSA signers, such as [ecdsa.PrivateKey], sign only the
+// first 32 bytes of a message passed with nil options. Check the result with [Verify].
 func Sign(signer crypto.Signer, msg []byte) ([]byte, error) {
 	if signer == nil {
 		return nil, errors.New("keys: nil signer")

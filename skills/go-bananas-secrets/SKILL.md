@@ -93,8 +93,7 @@ err = keys.Verify(pub, keys.ECDSAP256, msg, sig)      // algorithm from your con
 ```
 
 Use these (v1.2+) instead of `signer.Sign` and `ecdsa.Verify*`: they hash as the
-key needs. With nil options, a `FILESYSTEM` ECDSA signer covers only the first 32
-bytes of what it is given. Never take the algorithm from the key or the data.
+key needs. An ECDSA signer takes a digest, not the message. Never take the algorithm from the key or the data.
 
 - **Moving to another encryption key:** `keys.DecryptAny(ctx, km, ciphertext, aad, try...)`
   tries up to 8 `keys.DecryptKey` values, newest first, and returns the ID that

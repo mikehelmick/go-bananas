@@ -15,6 +15,7 @@
 package keys
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -117,10 +118,6 @@ func TestFilesystemReadsV11Key(t *testing.T) {
 				t.Fatalf("Signer: %v", err)
 			}
 			for _, signer := range []crypto.Signer{opened, listed} {
-				// v1.1 returned this concrete type.
-				if _, ok := signer.(*ecdsa.PrivateKey); !ok {
-					t.Fatalf("signer is %T, want *ecdsa.PrivateKey", signer)
-				}
 				sig, err := signer.Sign(rand.Reader, digest[:], nil)
 				if err != nil {
 					t.Fatalf("Sign: %v", err)
@@ -474,5 +471,58 @@ func TestFilesystemRootSpelling(t *testing.T) {
 				t.Errorf("NewSigner(%q): %v", version, err)
 			}
 		})
+	}
+}
+
+// TestFilesystemSignerRejectsMessage checks that an ECDSA signer refuses a message
+// in place of a digest, whatever the options, and still signs digests.
+func TestFilesystemSignerRejectsMessage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	root := t.TempDir()
+	km, err := NewFilesystem(ctx, &Config{FilesystemRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsm := km.(*Filesystem)
+	if _, err := fsm.CreateSigningKey(ctx, "", "made"); err != nil {
+		t.Fatal(err)
+	}
+	made, err := fsm.CreateKeyVersion(ctx, "made")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A key placed by hand, without metadata, takes another path.
+	der, err := generateSigningKey(ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "placed"), der, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{made, "placed"} {
+		signer, err := fsm.NewSigner(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub := signer.Public().(*ecdsa.PublicKey)
+		for _, opts := range []crypto.SignerOpts{nil, crypto.Hash(0), crypto.SHA256} {
+			for _, n := range []int{0, 31, 33, 1000} {
+				if sig, err := signer.Sign(rand.Reader, make([]byte, n), opts); err == nil || sig != nil {
+					t.Errorf("%s: Sign of %d bytes with options %v = %x, %v; want an error", id, n, opts, sig, err)
+				}
+			}
+		}
+		for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+			digest := bytes.Repeat([]byte{7}, h.Size())
+			for _, opts := range []crypto.SignerOpts{nil, h} {
+				sig, err := signer.Sign(rand.Reader, digest, opts)
+				if err != nil || !ecdsa.VerifyASN1(pub, digest, sig) {
+					t.Errorf("%s: Sign of a %v digest with options %v = %x, %v", id, h, opts, sig, err)
+				}
+			}
+		}
 	}
 }
