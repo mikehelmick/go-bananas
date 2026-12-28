@@ -400,3 +400,34 @@ func TestFilesystemUnknownMetadataAlgorithm(t *testing.T) {
 		}
 	}
 }
+
+// Key IDs are paths, so one key can be the parent of another.
+func TestFilesystemListsOnlyOwnVersions(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	for _, childAlg := range allAlgorithms {
+		fsm, _ := newFSRoot(t)
+		parent, version := newSigningKey(t, fsm, ECDSAP256)
+		child, err := fsm.CreateSigningKeyWithAlgorithm(ctx, parent, "child", childAlg)
+		if err != nil {
+			t.Fatalf("CreateSigningKeyWithAlgorithm: %v", err)
+		}
+		childVersion, err := fsm.CreateKeyVersion(ctx, child)
+		if err != nil {
+			t.Fatalf("CreateKeyVersion: %v", err)
+		}
+
+		for id, want := range map[string]string{parent: version, child: childVersion} {
+			versions, err := fsm.SigningKeyVersions(ctx, id)
+			if err != nil {
+				t.Errorf("%s child: SigningKeyVersions(%s): %v", childAlg, id, err)
+				continue
+			}
+			if len(versions) != 1 || versions[0].KeyID() != want {
+				t.Errorf("%s child: SigningKeyVersions(%s) returned %d versions, first %s; want only %s",
+					childAlg, id, len(versions), versions[0].KeyID(), want)
+			}
+		}
+	}
+}

@@ -279,6 +279,10 @@ func (k *Filesystem) SigningKeyVersions(_ context.Context, parent string) ([]Sig
 			return err
 		}
 		if info.IsDir() {
+			// A directory inside this key's directory is another key.
+			if curr != pth {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		// Only numeric names are versions; skip metadata and stray files.
