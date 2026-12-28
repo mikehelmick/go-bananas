@@ -62,7 +62,7 @@ func (r *statusRecorder) Header() http.Header {
 }
 
 func (r *statusRecorder) WriteHeader(c int) {
-	if r.status == 0 {
+	if r.status == 0 && !isInformational(c) {
 		r.status = c
 	}
 	r.w.WriteHeader(c)
@@ -90,4 +90,11 @@ func (r *statusRecorder) statusOr200() int {
 // optional interfaces like http.Flusher) keep working through this wrapper.
 func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.w
+}
+
+// isInformational reports whether code is an interim (1xx) status, which a
+// handler may send any number of times before the final one. 101 Switching
+// Protocols is final: no other response follows it.
+func isInformational(code int) bool {
+	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
 }

@@ -247,8 +247,8 @@ func buildHandler(store sessions.Store, name string, splitValues []any, h *rende
 						saveErr = errors.Join(saveErr, err)
 					}
 				})
-				// Outside once: the handler may set Cache-Control after an
-				// informational response has already saved the session.
+				// Outside once: after a save that failed in Write, the handler may
+				// set Cache-Control again before the error page is sent.
 				if saveErr != nil {
 					w.Header().Set("Cache-Control", "no-store")
 					w.Header().Del("Expires")
@@ -379,6 +379,12 @@ func (w *beforeFirstByteWriter) Header() http.Header {
 
 func (w *beforeFirstByteWriter) WriteHeader(c int) {
 	if w.wroteHeader {
+		return
+	}
+	if isInformational(c) {
+		// The final response is still to come, and the handler may still change
+		// the session, so do not save it yet.
+		w.w.WriteHeader(c)
 		return
 	}
 	if err := w.before(); err != nil {
