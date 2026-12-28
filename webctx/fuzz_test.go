@@ -60,7 +60,7 @@ func FuzzTemplateMapTitle(f *testing.F) {
 		case 1:
 			current = existing
 		case 2:
-			current = template.HTML(existing) //nolint:gosec // hostile on purpose
+			current = template.HTML(existing)
 		case 3:
 			current = []string{existing}
 		case 4:

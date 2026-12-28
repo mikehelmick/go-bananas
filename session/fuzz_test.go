@@ -43,9 +43,9 @@ func fuzzValue(kind uint8, s string, n int64) any {
 	case 3:
 		return int(n)
 	case 4:
-		return uint64(n) //nolint:gosec // wrapping is fine, any value will do
+		return uint64(n)
 	case 5:
-		return int32(n) //nolint:gosec // wrapping is fine, any value will do
+		return int32(n)
 	case 6:
 		return float64(n)
 	case 7:
