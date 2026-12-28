@@ -101,7 +101,8 @@ func fakeKeyVaultFunc(t *testing.T, bodyFn func(*http.Request) string) (*KeyVaul
 func TestEncryptRejectsAAD(t *testing.T) {
 	t.Parallel()
 
-	_, err := (&KeyVault{}).Encrypt(t.Context(), "v/k/1", []byte("p"), []byte("x"))
+	kv, _ := fakeKeyVault(t, keyBundle("/keys/k/1", "RSA", 0))
+	_, err := kv.Encrypt(t.Context(), "myvault/k/1", []byte("p"), []byte("x"))
 	if err == nil || !strings.Contains(err.Error(), "does not support additional authenticated data") {
 		t.Fatalf("Encrypt with AAD = %v, want AAD error", err)
 	}
@@ -111,7 +112,12 @@ func TestDecryptWarnsOnAAD(t *testing.T) {
 	t.Parallel()
 
 	result := base64.RawURLEncoding.EncodeToString([]byte("hello"))
-	kv, _ := fakeKeyVault(t, `{"kid":"https://myvault.vault.azure.net/keys/k/1","value":"`+result+`"}`)
+	kv, _ := fakeKeyVaultFunc(t, func(r *http.Request) string {
+		if r.Method == http.MethodGet {
+			return keyBundle("/keys/k/1", "RSA", 0)
+		}
+		return `{"kid":"https://myvault.vault.azure.net/keys/k/1","value":"` + result + `"}`
+	})
 
 	var buf bytes.Buffer
 	ctx := logging.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)))

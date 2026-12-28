@@ -24,7 +24,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -143,8 +142,13 @@ func TestWireCompatible(t *testing.T) {
 		t.Run(fmt.Sprintf("%d_%s", i, rec.Operation), func(t *testing.T) {
 			t.Parallel()
 
-			next := 0
+			next, lookups := 0, 0
 			kv := newFakeKeyVault(fakeTransport(func(r *http.Request) (int, string) {
+				// v1.1 did not look up the key type.
+				if r.Method == http.MethodGet && r.URL.Path == "/keys/rsa/v1" {
+					lookups++
+					return http.StatusOK, keyBundle(r.URL.Path, "RSA", 0)
+				}
 				if next == len(rec.Exchanges) {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL)
 					return http.StatusBadRequest, "{}"
@@ -173,6 +177,13 @@ func TestWireCompatible(t *testing.T) {
 			}))
 
 			got, err := operations[rec.Operation](t.Context(), kv, rec.Input)
+			if strings.HasPrefix(rec.Operation, "encrypt") && len(rec.Input) == 0 {
+				// v1.1 sent this, and the real service refuses it.
+				if err == nil || next != 0 {
+					t.Errorf("empty plaintext: %v after %d requests, want an error and none", err, next)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,6 +192,13 @@ func TestWireCompatible(t *testing.T) {
 			}
 			if next != len(rec.Exchanges) {
 				t.Errorf("sent %d requests, want %d", next, len(rec.Exchanges))
+			}
+			wantLookups := 0
+			if rec.Operation == "encrypt" || rec.Operation == "decrypt" {
+				wantLookups = 1
+			}
+			if lookups != wantLookups {
+				t.Errorf("sent %d key type lookups, want %d", lookups, wantLookups)
 			}
 		})
 	}
@@ -196,18 +214,11 @@ func TestWireCompatible(t *testing.T) {
 func TestDecryptV11Ciphertext(t *testing.T) {
 	t.Parallel()
 
-	b, err := os.ReadFile("testdata/rsa/key.pem")
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(b)
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := parsed.(*rsa.PrivateKey)
-
+	key := loadRSAKey(t)
 	kv := newFakeKeyVault(fakeTransport(func(r *http.Request) (int, string) {
+		if r.Method == http.MethodGet {
+			return http.StatusOK, keyBundle(r.URL.Path, "RSA", 0)
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
@@ -277,7 +288,12 @@ func TestServiceErrors(t *testing.T) {
 func TestMissingResult(t *testing.T) {
 	t.Parallel()
 
-	kv, _ := fakeKeyVault(t, `{}`)
+	kv, _ := fakeKeyVaultFunc(t, func(r *http.Request) string {
+		if r.Method == http.MethodGet {
+			return keyBundle("/keys/k/1", "RSA", 0)
+		}
+		return `{}`
+	})
 	client, err := kv.clients.Get("https://myvault.vault.azure.net")
 	if err != nil {
 		t.Fatal(err)
