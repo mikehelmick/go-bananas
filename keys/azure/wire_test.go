@@ -328,6 +328,36 @@ func TestMissingResult(t *testing.T) {
 	}
 }
 
+// An empty value is not a ciphertext, but it is a plaintext, which v1.1 could
+// encrypt with RSA.
+func TestEmptyResult(t *testing.T) {
+	t.Parallel()
+
+	reply := `{"value":""}`
+	kv, _ := fakeKeyVaultFunc(t, func(r *http.Request) string {
+		if r.Method == http.MethodGet {
+			if strings.HasPrefix(r.URL.Path, "/keys/aes/") {
+				return keyBundle(r.URL.Path, "oct-HSM", 256)
+			}
+			return keyBundle(r.URL.Path, "RSA", 0)
+		}
+		return reply
+	})
+	if got, err := kv.Encrypt(t.Context(), rsaKeyID, []byte("p"), nil); err == nil || got != nil {
+		t.Errorf("Encrypt = %x, %v; want an error", got, err)
+	}
+	if got, err := kv.Decrypt(t.Context(), rsaKeyID, []byte("c"), nil); err != nil || len(got) != 0 {
+		t.Errorf("Decrypt = %x, %v; want an empty plaintext", got, err)
+	}
+
+	// An envelope with an empty ciphertext, and a reply without a plaintext.
+	reply = `{}`
+	envelope := append([]byte("GBAZ\x01"), make([]byte, 28)...)
+	if got, err := kv.Decrypt(t.Context(), aesKeyID, envelope, nil); err == nil || got != nil {
+		t.Errorf("AES Decrypt = %x, %v; want an error", got, err)
+	}
+}
+
 func TestCreateKeyVersionRejectsBadKeyName(t *testing.T) {
 	t.Parallel()
 

@@ -379,7 +379,7 @@ func (v *KeyVault) encryptRSA(ctx context.Context, k *keyID, plaintext []byte) (
 	if err != nil {
 		return nil, azureauth.SafeError("unable to encrypt", err)
 	}
-	if res.Result == nil {
+	if len(res.Result) == 0 {
 		return nil, errors.New("unable to encrypt: response has no value")
 	}
 	v.warnRSAOnce(ctx)
@@ -434,7 +434,7 @@ func (v *KeyVault) decryptAES(ctx context.Context, k *keyID, ciphertext, aad []b
 	if err != nil {
 		return nil, azureauth.SafeError("unable to decrypt", err)
 	}
-	if len(res.Result) != len(ct) {
+	if res.Result == nil || len(res.Result) != len(ct) {
 		return nil, errors.New("unable to decrypt: response has the wrong length")
 	}
 	return res.Result, nil
