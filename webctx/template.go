@@ -52,11 +52,11 @@ func WithTemplateMap(ctx context.Context, m TemplateMap) context.Context {
 }
 
 // TemplateMapFromContext returns the template map stored on ctx. If none exists,
-// it returns a new, empty map (never nil), so callers can populate it
+// or the stored map is nil, it returns a new, empty map (never nil), so callers can populate it
 // unconditionally.
 func TemplateMapFromContext(ctx context.Context) TemplateMap {
 	m, ok := ctx.Value(contextKeyTemplate).(TemplateMap)
-	if !ok {
+	if !ok || m == nil {
 		return make(TemplateMap)
 	}
 	return m
