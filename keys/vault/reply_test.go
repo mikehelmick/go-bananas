@@ -15,8 +15,11 @@
 package vault
 
 import (
+	"crypto"
+	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	vaultapi "github.com/hashicorp/vault/api"
@@ -56,6 +59,23 @@ func TestEmptyResponse(t *testing.T) {
 		}
 		if got, err := v.Decrypt(t.Context(), "k/1", []byte("c"), nil); err == nil || got != nil {
 			t.Errorf("status %d: Decrypt = %q, %v; want an error", status, got, err)
+		}
+	}
+}
+
+// Vault signs a value of any length, but ECDSA P-256 uses only its first 32
+// bytes. The signer must not send one that is not a SHA-256 digest.
+func TestSignRejectsWrongDigestLength(t *testing.T) {
+	t.Parallel()
+
+	client := replyingVault(t, http.StatusOK, `{"data":{"signature":"vault:v1:AAAA"}}`).client
+	s := &Signer{client: client, name: "k", version: "1"}
+	for _, n := range []int{0, 31, 33, 64} {
+		for _, opts := range []crypto.SignerOpts{nil, crypto.SHA256} {
+			sig, err := s.Sign(rand.Reader, make([]byte, n), opts)
+			if err == nil || sig != nil || !strings.Contains(err.Error(), "digest") {
+				t.Errorf("Sign of %d bytes = %x, %v; want a digest length error", n, sig, err)
+			}
 		}
 	}
 }
