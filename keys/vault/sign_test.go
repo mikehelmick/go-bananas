@@ -238,3 +238,18 @@ func TestSignAcceptsLongerDigests(t *testing.T) {
 		}
 	}
 }
+
+// TestSignChecksHashLength checks that an input that is as long as some digest,
+// but not as the digest that the options name, is refused.
+func TestSignChecksHashLength(t *testing.T) {
+	t.Parallel()
+
+	client := replyingVault(t, http.StatusOK, `{"data":{"signature":"vault:v1:AAAA"}}`).client
+	s := &Signer{client: client, name: "k", version: "1"}
+	for _, n := range []int{48, 64} {
+		sig, err := s.Sign(rand.Reader, make([]byte, n), crypto.SHA256)
+		if err == nil || sig != nil || !strings.Contains(err.Error(), "SHA-256 digest") {
+			t.Errorf("Sign of %d bytes with SHA-256 = %x, %v; want a digest length error", n, sig, err)
+		}
+	}
+}

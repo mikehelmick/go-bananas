@@ -78,9 +78,11 @@ func WithAllowedHosts(hosts ...string) SecureOption {
 }
 
 // WithCrossOriginOpenerPolicy sets the Cross-Origin-Opener-Policy header to
-// policy on every response. "same-origin" stops pages of other origins that
-// open, or are opened by, this app from holding a reference to its window. An
-// empty policy sends no header, which is the default. The value is not checked.
+// policy on every response from a route behind [SecureHeaders]. The router's own
+// 404 and 405 pages have it only if the app wraps those handlers too.
+// "same-origin" stops pages of other origins that open, or are opened by, this
+// app from holding a reference to its window. An empty policy sends no header,
+// which is the default. The value is not checked.
 //
 // "same-origin" also cuts the link between a page and a pop-up that visits
 // another origin, such as a sign-in window at an identity provider.
@@ -91,8 +93,9 @@ func WithCrossOriginOpenerPolicy(policy string) SecureOption {
 }
 
 // WithPermissionsPolicy sets the Permissions-Policy header to policy on every
-// response. Use it to turn off browser features the app does not need, for
-// example "camera=(), geolocation=(), microphone=()". An empty policy sends no
+// response from a route behind [SecureHeaders], with the same exception as
+// [WithCrossOriginOpenerPolicy]. Use it to turn off browser features the app does
+// not need, for example "camera=(), geolocation=(), microphone=()". An empty policy sends no
 // header, which is the default. The value is not checked, and browsers ignore
 // a header they cannot parse.
 func WithPermissionsPolicy(policy string) SecureOption {

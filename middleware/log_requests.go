@@ -77,6 +77,18 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// FlushError flushes the underlying writer. Like net/http, a flush before
+// WriteHeader sends status 200.
+func (r *statusRecorder) FlushError() error {
+	if err := http.NewResponseController(r.w).Flush(); err != nil {
+		return err
+	}
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return nil
+}
+
 // statusOr200 returns the recorded status, defaulting to 200 when the handler
 // never wrote a header or body (net/http sends 200 in that case).
 func (r *statusRecorder) statusOr200() int {
@@ -87,7 +99,7 @@ func (r *statusRecorder) statusOr200() int {
 }
 
 // Unwrap exposes the underlying writer so http.ResponseController (and the
-// optional interfaces like http.Flusher) keep working through this wrapper.
+// optional interfaces like http.Hijacker) keep working through this wrapper.
 func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.w
 }

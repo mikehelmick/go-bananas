@@ -16,6 +16,7 @@ package gcp
 
 import (
 	"bytes"
+	"hash/crc32"
 	"strings"
 	"testing"
 
@@ -90,13 +91,21 @@ func (m *fuzzedManager) run(tb testing.TB, code uint16, body []byte) error {
 		return err
 	}
 
-	// A payload without data is the same in proto3 as one with empty data, so only
-	// a missing payload is an error.
+	// A payload without data is the same in proto3 as one with empty data. Only the
+	// checksum tells them apart.
 	var reply secretmanagerpb.AccessSecretVersionResponse
 	if uerr := proto.Unmarshal(m.body, &reply); m.code != grpccodes.OK || uerr != nil || reply.GetPayload() == nil || got != string(reply.GetPayload().GetData()) {
 		tb.Fatalf("GetSecretValue = %q, but the reply is %s with payload %v (%v)", got, m.code, reply.GetPayload(), uerr)
 	}
+	if crc := reply.GetPayload().DataCrc32C; crc == nil && got == "" || crc != nil && *crc != *testCRC(got) {
+		tb.Fatalf("GetSecretValue = %q with payload %v", got, reply.GetPayload())
+	}
 	return nil
+}
+
+// testCRC returns the checksum that Secret Manager sends with data.
+func testCRC(data string) *int64 {
+	return proto.Int64(int64(crc32.Checksum([]byte(data), crc32.MakeTable(crc32.Castagnoli))))
 }
 
 // FuzzSecretReply sends any reply to each method. None may panic, return a value
@@ -110,7 +119,10 @@ func FuzzSecretReply(f *testing.F) {
 		success bool
 	}{
 		{grpccodes.OK, &secretmanagerpb.AccessSecretVersionResponse{Name: "n", Payload: &secretmanagerpb.SecretPayload{Data: []byte(canary)}}, true},
-		{grpccodes.OK, &secretmanagerpb.AccessSecretVersionResponse{Payload: &secretmanagerpb.SecretPayload{}}, true},
+		{grpccodes.OK, &secretmanagerpb.AccessSecretVersionResponse{Payload: &secretmanagerpb.SecretPayload{Data: []byte(canary), DataCrc32C: testCRC(canary)}}, true},
+		{grpccodes.OK, &secretmanagerpb.AccessSecretVersionResponse{Payload: &secretmanagerpb.SecretPayload{DataCrc32C: testCRC("")}}, true},
+		{grpccodes.OK, &secretmanagerpb.AccessSecretVersionResponse{Payload: &secretmanagerpb.SecretPayload{}}, false},
+		{grpccodes.OK, &secretmanagerpb.AccessSecretVersionResponse{Payload: &secretmanagerpb.SecretPayload{DataCrc32C: testCRC(canary)}}, false},
 		{grpccodes.OK, &secretmanagerpb.AccessSecretVersionResponse{Name: canary}, false},
 		{grpccodes.OK, &secretmanagerpb.AccessSecretVersionResponse{}, false},
 		{grpccodes.NotFound, &secretmanagerpb.AccessSecretVersionResponse{}, false},

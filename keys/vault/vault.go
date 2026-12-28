@@ -342,12 +342,16 @@ func (s *Signer) Public() crypto.PublicKey {
 // signer's key version (not the latest), so the signature matches [Signer.Public].
 // The input must have the length of a SHA-256, SHA-384 or SHA-512 digest. ECDSA
 // P-256 uses only its first 32 bytes, so a signature over a whole message would
-// not cover the rest. The signature is verified before it is returned.
-func (s *Signer) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+// not cover the rest. If opts names a hash, the input must have its length. The
+// signature is verified before it is returned.
+func (s *Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	switch len(digest) {
 	case crypto.SHA256.Size(), crypto.SHA384.Size(), crypto.SHA512.Size():
 	default:
 		return nil, fmt.Errorf("input is %d bytes, not a SHA-256, SHA-384 or SHA-512 digest", len(digest))
+	}
+	if opts != nil && opts.HashFunc() != 0 && opts.HashFunc().Size() != len(digest) {
+		return nil, fmt.Errorf("input is %d bytes, not a %v digest", len(digest), opts.HashFunc())
 	}
 	req, err := s.signRequest(digest)
 	if err != nil {

@@ -628,7 +628,7 @@ func TestNewSigner_ECDSAUnchanged(t *testing.T) {
 	// The methods of *gcpkms.Signer are still there.
 	if _, ok := signer.(interface {
 		DigestAlgorithm() crypto.Hash
-		WithContext(ctx context.Context) *gcpkms.Signer
+		WithContext(ctx context.Context) crypto.Signer
 	}); !ok {
 		t.Errorf("signer %T lacks the methods of *gcpkms.Signer", signer)
 	}

@@ -178,3 +178,17 @@ func TestGzipKeepsOptionalInterfaces(t *testing.T) {
 	}
 	defer resp.Body.Close()
 }
+
+// A flush before WriteHeader sends 200, so that is the status to log.
+func TestLogRequestsStatusAfterFlush(t *testing.T) {
+	t.Parallel()
+
+	rec := &statusRecorder{w: httptest.NewRecorder()}
+	if err := http.NewResponseController(rec).Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rec.WriteHeader(http.StatusInternalServerError)
+	if got := rec.statusOr200(); got != http.StatusOK {
+		t.Errorf("status = %d, want 200", got)
+	}
+}

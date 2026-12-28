@@ -126,9 +126,7 @@ func (k *GoogleCloudKMS) NewSigner(ctx context.Context, keyID string) (crypto.Si
 	return pqcSigner, nil
 }
 
-// ecdsaSigner is a gcpkms signer that checks each signature. It has the methods
-// of the embedded signer, but a signer returned by its WithContext method does
-// not check.
+// ecdsaSigner is a gcpkms signer that checks each signature.
 type ecdsaSigner struct {
 	*gcpkms.Signer
 	pub *ecdsa.PublicKey
@@ -145,6 +143,12 @@ func (s *ecdsaSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts
 		return nil, errors.New("remote ECDSA signature does not verify")
 	}
 	return sig, nil
+}
+
+// WithContext returns a copy of the signer that uses ctx for its requests. It
+// replaces the method of [gcpkms.Signer], whose result does not check signatures.
+func (s *ecdsaSigner) WithContext(ctx context.Context) crypto.Signer {
+	return &ecdsaSigner{Signer: s.Signer.WithContext(ctx), pub: s.pub}
 }
 
 // Encrypt encrypts plaintext with the named key and optional AAD.
@@ -173,7 +177,14 @@ func (k *GoogleCloudKMS) Decrypt(ctx context.Context, keyID string, ciphertext, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt: %w", err)
 	}
-	return result.Plaintext, nil
+	// A missing plaintext looks like an empty one, but Cloud KMS sends a checksum
+	// with every plaintext.
+	if crc := result.GetPlaintextCrc32C(); crc == nil && len(result.GetPlaintext()) == 0 {
+		return nil, errors.New("failed to decrypt: response has no plaintext")
+	} else if crc != nil && !validCRC32C(result.GetPlaintext(), crc) {
+		return nil, errors.New("failed to decrypt: response is corrupted: checksum mismatch")
+	}
+	return result.GetPlaintext(), nil
 }
 
 // BindsAAD reports that every key checks AAD: Cloud KMS symmetric decryption

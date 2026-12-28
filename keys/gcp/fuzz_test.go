@@ -211,13 +211,18 @@ func (k *replyKMS) run(tb testing.TB, valid *validReplies, op uint8, status uint
 			tb.Fatalf("Decrypt returned a plaintext with the error %v", err)
 		}
 		// A proto3 reply without the field is the same as one with an empty
-		// plaintext, which Cloud KMS can encrypt, so that is not an error.
+		// plaintext, which Cloud KMS can encrypt. Only the checksum tells them apart.
 		var want kmspb.DecryptResponse
 		if uerr := proto.Unmarshal(body, &want); err == nil && (uerr != nil || !bytes.Equal(got, want.GetPlaintext())) {
 			tb.Fatalf("Decrypt = %q, but the field is %q (%v)", got, want.GetPlaintext(), uerr)
 		}
+		crc := want.GetPlaintextCrc32C()
+		if err == nil && (crc == nil && len(got) == 0 || crc != nil && crc.GetValue() != testCRC(got).GetValue()) {
+			tb.Fatalf("Decrypt = %q with checksum %v", got, crc)
+		}
 	case opSignECDSA:
 		err = k.checkSign(tb, k.ecdsa)
+		_ = k.checkSign(tb, k.ecdsa.(*ecdsaSigner).WithContext(ctx))
 	case opSignMLDSA:
 		err = k.checkSign(tb, k.mldsa)
 	case opNewSigner:
@@ -296,7 +301,8 @@ func FuzzGCPReply(f *testing.F) {
 	}{
 		{opEncrypt, grpccodes.OK, &kmspb.EncryptResponse{Name: "k", Ciphertext: []byte("c")}, true},
 		{opDecrypt, grpccodes.OK, &kmspb.DecryptResponse{Plaintext: []byte(canary)}, true},
-		{opDecrypt, grpccodes.OK, &kmspb.DecryptResponse{}, true},
+		{opDecrypt, grpccodes.OK, &kmspb.DecryptResponse{Plaintext: []byte(canary), PlaintextCrc32C: testCRC([]byte(canary))}, true},
+		{opDecrypt, grpccodes.OK, &kmspb.DecryptResponse{PlaintextCrc32C: testCRC(nil)}, true},
 		{opSignECDSA, grpccodes.OK, valid.sign[0], true},
 		{opSignMLDSA, grpccodes.OK, valid.sign[1], true},
 		{opNewSigner, grpccodes.OK, valid.public[0], true},
@@ -314,6 +320,9 @@ func FuzzGCPReply(f *testing.F) {
 
 		{opEncrypt, grpccodes.OK, &kmspb.EncryptResponse{Name: "k"}, false},
 		{opEncrypt, grpccodes.Unavailable, &kmspb.EncryptResponse{}, false},
+		{opDecrypt, grpccodes.OK, &kmspb.DecryptResponse{}, false},
+		{opDecrypt, grpccodes.OK, &kmspb.DecryptResponse{PlaintextCrc32C: testCRC([]byte(canary))}, false},
+		{opDecrypt, grpccodes.OK, &kmspb.DecryptResponse{Plaintext: []byte(canary), PlaintextCrc32C: testCRC(nil)}, false},
 		{opDecrypt, grpccodes.InvalidArgument, &kmspb.DecryptResponse{Plaintext: []byte(canary)}, false},
 		{opSignECDSA, grpccodes.OK, valid.sign[1], false},
 		{opSignECDSA, grpccodes.OK, &kmspb.AsymmetricSignResponse{Signature: []byte(canary)}, false},

@@ -27,6 +27,7 @@ package gcp
 import (
 	"context"
 	"fmt"
+	"hash/crc32"
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -69,7 +70,15 @@ func (sm *GoogleSecretManager) GetSecretValue(ctx context.Context, name string) 
 	if result.Payload == nil {
 		return "", fmt.Errorf("found secret %v, but it has no payload", name)
 	}
-	return string(result.Payload.Data), nil
+	// Missing data looks like empty data, but Secret Manager stores a checksum with
+	// every version.
+	data := result.Payload.GetData()
+	if crc := result.Payload.DataCrc32C; crc == nil && len(data) == 0 {
+		return "", fmt.Errorf("found secret %v, but its payload has no data", name)
+	} else if crc != nil && *crc != int64(crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli))) {
+		return "", fmt.Errorf("found secret %v, but its payload is corrupted: checksum mismatch", name)
+	}
+	return string(data), nil
 }
 
 // CreateSecretVersion adds a new version to the parent secret and returns its

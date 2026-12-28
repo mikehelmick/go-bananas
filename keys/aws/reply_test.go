@@ -16,6 +16,7 @@ package aws
 
 import (
 	"context"
+	"crypto"
 	"errors"
 	"io"
 	"net/http"
@@ -106,6 +107,20 @@ func TestErrorText(t *testing.T) {
 	for op, err := range call() {
 		if err == nil || !strings.Contains(err.Error(), "DisabledException: key is disabled") {
 			t.Errorf("%s = %v; want the code and message from AWS", op, err)
+		}
+	}
+}
+
+// TestSignErrorsLeaveOutReply checks that both signers replace the SDK's error
+// for a reply it cannot read, whose text can quote the reply.
+func TestSignErrorsLeaveOutReply(t *testing.T) {
+	t.Parallel()
+
+	k, _, _ := newReplyKMS(t)
+	k.replies["Sign"] = kmsReply{http.StatusServiceUnavailable, "not JSON"}
+	for name, s := range map[string]crypto.Signer{"ECDSA": k.ecdsa, "ML-DSA": k.mldsa} {
+		if err := k.checkSign(t, s); err == nil || !strings.Contains(err.Error(), "a response that cannot be read") {
+			t.Errorf("%s: Sign error = %v; want the one from awserr", name, err)
 		}
 	}
 }
