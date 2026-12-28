@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package azureauth provides the shared Key Vault authorizer used by the Azure
-// secrets and keys providers. It is internal and not part of the public API.
 package azureauth
 
 import (
